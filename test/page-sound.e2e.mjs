@@ -62,11 +62,9 @@ const waitForCues = async (n, what) => {
     return false;
   }
 };
-const pendingCount = () => page.evaluate(() => {
-  const k = Object.keys(localStorage).find((x) => x.startsWith("grill:"));
-  if (!k) return -1;
-  return (JSON.parse(localStorage.getItem(k)).pending || []).length;
-});
+// Staged work lives in the session's ui.json now, not localStorage: a canvas panel is a
+// fresh origin on every start, so an origin-keyed store would be empty here.
+const pendingCount = () => page.evaluate(() => fetch("/ui", { cache: "no-store" }).then((r) => r.json()).then((j) => ((j && j.data && j.data.pending) || []).length));
 const settle = () => page.waitForTimeout(2300); // >2 poll cycles: prove silence, not just lag
 
 try {
@@ -82,7 +80,7 @@ try {
   //    picks thread-reply over send-ack; exactly one cue.
   await page.locator(".opt.rec").first().click();
   await page.locator("#send").click();
-  await page.waitForFunction(() => { const k = Object.keys(localStorage).find((x) => x.startsWith("grill:")); return k && (JSON.parse(localStorage.getItem(k)).pending || []).length === 1; });
+  await page.waitForFunction(() => fetch("/ui", { cache: "no-store" }).then((r) => r.json()).then((j) => ((j && j.data && j.data.pending) || []).length === 1));
   const afterSend = fixture();
   afterSend.agent = { status: "waiting", since: now, handled: 1 };
   afterSend.questions[1].thread = [{ who: "user", text: "Why alpha?", at: now }, { who: "agent", text: "Alpha balances both.", at: now }];
@@ -104,7 +102,7 @@ try {
   check("mute toggle flips aria-pressed", (await page.locator("#sound-toggle").getAttribute("aria-pressed")) === "true");
   await page.locator(".opt.rec").first().click();
   await page.locator("#send").click();
-  await page.waitForFunction(() => { const k = Object.keys(localStorage).find((x) => x.startsWith("grill:")); return k && (JSON.parse(localStorage.getItem(k)).pending || []).length === 1; });
+  await page.waitForFunction(() => fetch("/ui", { cache: "no-store" }).then((r) => r.json()).then((j) => ((j && j.data && j.data.pending) || []).length === 1));
   const mutedAck = { ...visualBump, agent: { status: "waiting", since: now, handled: 2 } };
   writeState(mutedAck);
   await settle();

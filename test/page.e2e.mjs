@@ -37,8 +37,14 @@ const fixture = () => ({
 const writeState = (s) => writeFileSync(stateFile, JSON.stringify(s, null, 2));
 writeState(fixture());
 
-function startServe() {
-  const child = spawn(process.execPath, [CANVAS, "--session", session], { env, stdio: ["ignore", "pipe", "inherit"] });
+// `serve` used to remember its port in server.json; the canvas server does not, because
+// its lifetime is the extension process and the host re-opens the panel on a fresh URL.
+// This harness passes the port explicitly so a restart lands where the page is still
+// polling, which is what makes the banner-recovery check test the page and not the URL.
+function startServe(port) {
+  const args = [CANVAS, "--session", session];
+  if (port !== undefined) args.push("--port", String(port));
+  const child = spawn(process.execPath, args, { env, stdio: ["ignore", "pipe", "inherit"] });
   let buf = ""; const lines = []; const waiters = [];
   child.stdout.on("data", (d) => { buf += d; let i; while ((i = buf.indexOf("\n")) >= 0) { lines.push(buf.slice(0, i)); buf = buf.slice(i + 1); waiters.splice(0).forEach((w) => w()); } });
   const nth = (n) => new Promise((res) => { const c = () => (lines.length >= n ? res(lines[n - 1]) : waiters.push(c)); c(); });
@@ -392,9 +398,10 @@ try {
   await page.waitForFunction(() => document.getElementById("banner").classList.contains("show"), null, { timeout: 8000 });
   check("server-gone banner", (await page.locator("#banner").textContent()).includes("Server gone"));
   check("send disabled while gone", await page.locator("#send").isDisabled());
-  srv = startServe();
+  const port = Number(new URL(url).port);
+  srv = startServe(port);
   const ready2 = JSON.parse(await srv.nth(1));
-  check("restart reuses the port", ready2.url === url, ready2.url);
+  check("restart lands on the port the page is polling", ready2.url === url, ready2.url);
   await page.waitForFunction(() => !document.getElementById("banner").classList.contains("show"), null, { timeout: 5000 });
   check("banner clears when the server is back", true);
 

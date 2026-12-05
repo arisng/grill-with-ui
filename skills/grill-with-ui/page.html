@@ -450,15 +450,28 @@ function load() {
     })
     .catch(() => { uiNotice = "staged answers unavailable"; });
 }
+// Writes are synchronous enough to survive an immediate reload: the old localStorage
+// store was written on the same tick, so a debounced PUT would still lose the click a
+// user staged and then refreshed on. Within one tick the writes are coalesced.
+let uiPutInFlight = false, uiPutAgain = false;
+function flushUi() {
+  if (!storeKey || !uiLoaded || uiPutInFlight) { if (uiPutInFlight) uiPutAgain = true; return; }
+  uiPutInFlight = true;
+  const body = JSON.stringify({ data: local });
+  fetch("/ui", { method: "PUT", headers: { "content-type": "application/json" }, body, keepalive: true })
+    .catch(() => { uiNotice = "staged answers not saved"; })
+    .then(() => {
+      uiPutInFlight = false;
+      if (uiPutAgain) { uiPutAgain = false; flushUi(); }
+    });
+}
 function save() {
   if (!storeKey || !uiLoaded) return; // never write over a ui.json we have not read yet
-  if (uiSaveTimer) clearTimeout(uiSaveTimer);
-  uiSaveTimer = setTimeout(() => {
-    uiSaveTimer = null;
-    fetch("/ui", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ data: local }) })
-      .catch(() => { uiNotice = "staged answers not saved"; });
-  }, 150);
+  if (uiSaveTimer) { clearTimeout(uiSaveTimer); uiSaveTimer = null; }
+  uiSaveTimer = setTimeout(() => { uiSaveTimer = null; flushUi(); }, 0);
 }
+// Reload, close or a canvas hide must not drop a write that is still queued.
+addEventListener("pagehide", () => { if (uiSaveTimer) { clearTimeout(uiSaveTimer); uiSaveTimer = null; flushUi(); } });
 
 // ---- data helpers ----
 const qs = () => (S && Array.isArray(S.questions) ? S.questions : []);
