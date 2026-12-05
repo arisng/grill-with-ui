@@ -11,6 +11,9 @@ import assert from "node:assert/strict";
 const { chromium } = await import(process.env.PLAYWRIGHT_PKG || "@playwright/test");
 const here = dirname(fileURLToPath(import.meta.url));
 const SERVER = join(here, "..", "skills", "grill-with-ui", "server.mjs");
+// The page is served by the canvas extension's server; this harness boots the same
+// server without the SDK so the tested page is the shipped page.
+const CANVAS = join(here, "..", "com.github.copilot", "extensions", "grill-with-ui-canvas", "standalone.mjs");
 const home = mkdtempSync(join(tmpdir(), "grill-sound-home-"));
 const env = { ...process.env, GRILL_HOME: home };
 
@@ -32,7 +35,7 @@ const fixture = () => ({
 const writeState = (s) => writeFileSync(stateFile, JSON.stringify(s, null, 2));
 writeState(fixture());
 
-const child = spawn(process.execPath, [SERVER, "serve", "--session", session], { env, stdio: ["ignore", "pipe", "inherit"] });
+const child = spawn(process.execPath, [CANVAS, "--session", session], { env, stdio: ["ignore", "pipe", "inherit"] });
 let buf = ""; const lines = []; const waiters = [];
 child.stdout.on("data", (d) => { buf += d; let i; while ((i = buf.indexOf("\n")) >= 0) { lines.push(buf.slice(0, i)); buf = buf.slice(i + 1); waiters.splice(0).forEach((w) => w()); } });
 const nth = (n) => new Promise((res) => { const c = () => (lines.length >= n ? res(lines[n - 1]) : waiters.push(c)); c(); });

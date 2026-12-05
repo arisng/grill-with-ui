@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
 
 const { chromium } = await import(process.env.PLAYWRIGHT_PKG || "@playwright/test");
 const server = join(dirname(fileURLToPath(import.meta.url)), "..", "skills", "grill-with-ui", "server.mjs");
+// The page is served by the canvas extension's server (same server, no SDK here).
+const canvas = join(dirname(fileURLToPath(import.meta.url)), "..", "com.github.copilot", "extensions", "grill-with-ui-canvas", "standalone.mjs");
 const env = { ...process.env, GRILL_HOME: mkdtempSync(join(tmpdir(), "grill-manual-visual-")) };
 const { session } = JSON.parse(execFileSync(process.execPath, [server, "new", "--topic", "Manual visuals"], { env, encoding: "utf8" }));
 const stateFile = join(session, "state.json");
@@ -20,7 +22,7 @@ state.visual = { kind: "prototype", version: 1, at: new Date().toISOString(), no
 const save = () => writeFileSync(stateFile, JSON.stringify(state, null, 2));
 save();
 writeFileSync(join(session, "visual.html"), "<!doctype html><title>Visual fixture</title><p id='content'>Version one</p>");
-const child = spawn(process.execPath, [server, "serve", "--session", session], { env, stdio: ["ignore", "pipe", "inherit"] });
+const child = spawn(process.execPath, [canvas, "--session", session], { env, stdio: ["ignore", "pipe", "inherit"] });
 let browser;
 try {
   const url = await new Promise((resolve, reject) => {

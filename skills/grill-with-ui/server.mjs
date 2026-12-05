@@ -3,18 +3,8 @@
 //
 //   new      --topic T [--intent I] [--doc P]         create a session folder under GRILL_HOME, print {session,key,project,id,doc,intent}
 //                                                   --doc defaults to .grill-with-ui/<yymmdd>-<slug>/design.md (stamp = start date)
-//   serve    --session DIR [--port N]               serve the page; append each Send to events.jsonl AND print the same
-//                                                   line to stdout (this process is the agent's Monitor command).
-//                                                   Without --port it retries the port it used last time, then falls
-//                                                   back to an ephemeral one, so an open tab survives a restart.
-//                                                   GET /glossary reads the glossary finished.glossary records
-//                                                   (legacy /context and finished.context still work), else the
-//                                                   project's root GLOSSARY.md (a legacy CONTEXT.md still counts)
 //   sessions [--all]                                list this project's sessions (newest first; --all adds finished ones)
 //   pending  --session DIR                          print every Send past agent.handled (replay on resume)
-//   wait     --session DIR [--after N] [--timeout S] block until a Send newer than seq N lands, print it, exit 0
-//                                                   (exit 3 on timeout) — for agents without a Monitor tool
-//   url      --session DIR [--timeout S]            print the running server's url (from server.json)
 //   glossary --session DIR                          parse the repo's GLOSSARY-MAP.md (a legacy CONTEXT-MAP.md
 //                                                   still parses) and print one JSON line:
 //                                                   {map, rootGlossary, fallback, fallbackAdr, contexts:[{name,path,folder,adr}]}
@@ -27,10 +17,15 @@
 //   patch    --session DIR [--file P]               apply a JSON patch (stdin, or the file P) to state.json: merge,
 //                                                   validate, write atomically, print one short summary line
 //
+// There is no `serve`, `wait` or `url` any more. Serving and the Send monitor moved
+// into the grill-with-ui-canvas extension (com.github.copilot/extensions/
+// grill-with-ui-canvas/), which owns one loopback server per session and delivers
+// each Send to the chat in-process. `patch` stays here because it is the single
+// authority for the state.json merge, and the canvas action calls this same code.
+//
 // Files (per session folder): state.json  — written only by the agent, through `patch`
-//                             events.jsonl — appended only by this server, one line per Send
-//                             server.json  — url, port, pid of the running server
-import http from "node:http";
+//                             events.jsonl — appended only by the canvas extension, one line per Send
+//                             ui.json      — staged answers, written only by the canvas extension server
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -183,126 +178,6 @@ function cmdPending(o) {
   for (const { line, ev } of readEvents(path.join(session, "events.jsonl"))) {
     if ((Number(ev.seq) || 0) > handled) process.stdout.write(line + "\n");
   }
-}
-
-// ---- serve ----
-function cmdServe(o) {
-  const session = mustSession(o);
-  const events = path.join(session, "events.jsonl");
-  const stateFile = path.join(session, "state.json");
-  const serverFile = path.join(session, "server.json");
-  const page = path.join(HERE, "page.html");
-  let seq = lastSeq(events);
-  let lastGoodState = null;
-  let selfOrigins = [];
-
-  const send = (res, code, body, type) => { res.writeHead(code, { "content-type": type, "cache-control": "no-store" }); res.end(body); };
-  const json = (res, code, obj) => send(res, code, JSON.stringify(obj), "application/json");
-  const readBody = (req) => new Promise((resolve) => { let b = ""; req.on("data", (c) => { b += c; }); req.on("end", () => resolve(b)); });
-
-  const srv = http.createServer(async (req, res) => {
-    const { pathname } = new URL(req.url, "http://x");
-    if (req.method === "GET" && pathname === "/") return send(res, 200, fs.readFileSync(page), "text/html; charset=utf-8");
-    if (req.method === "GET" && pathname === "/state") {
-      // `patch` swaps state.json in atomically, but a hand-written file can be caught mid-write:
-      // then serve the last parse that worked.
-      try { const raw = fs.readFileSync(stateFile, "utf8"); JSON.parse(raw); lastGoodState = raw; } catch { /* keep lastGoodState */ }
-      if (lastGoodState === null) return json(res, 404, { error: "no state" });
-      return send(res, 200, lastGoodState, "application/json");
-    }
-    if (req.method === "GET" && pathname === "/events") return send(res, 200, fs.existsSync(events) ? fs.readFileSync(events) : "", "application/x-ndjson");
-    if (req.method === "GET" && pathname === "/visual") {
-      const visual = path.join(session, "visual.html"); // written only by the agent; shown by the page in a sandboxed iframe
-      if (!fs.existsSync(visual)) return json(res, 404, { error: "no visual" });
-      return send(res, 200, fs.readFileSync(visual), "text/html; charset=utf-8");
-    }
-    if (req.method === "GET" && (pathname === "/glossary" || pathname === "/context")) { // /context = pre-rename alias
-      // Same read+parse attempt as /state, so first-read vs stale semantics match:
-      // a mid-write corrupt file keeps serving the last parse that worked.
-      try { const raw = fs.readFileSync(stateFile, "utf8"); JSON.parse(raw); lastGoodState = raw; } catch { /* keep lastGoodState */ }
-      if (lastGoodState === null) return json(res, 404, { error: "no state" });
-      const st = JSON.parse(lastGoodState); // never re-throws: lastGoodState only holds parses that worked
-      const project = st?.project;
-      if (typeof project !== "string" || !path.isAbsolute(project)) return json(res, 404, { error: "no project" }); // before join: patch {"project":null} deletes the key; join(undefined) throws, join("") resolves against cwd
-      try { return send(res, 200, fs.readFileSync(pickContextFile(project, st)), "text/markdown; charset=utf-8"); } catch { return json(res, 404, { error: "no glossary" }); }
-    }
-    if (req.method === "POST" && pathname === "/send") {
-      // Browsers set Origin on every POST, same-origin or not; reject a mismatch so another
-      // tab (or the sandboxed visual iframe, whose Origin is "null") can't forge a send. No
-      // Origin at all — curl, wait mode, this project's own tests — is still allowed. The page
-      // opened as http://localhost:<port> is this same server, so that spelling passes too.
-      const origin = req.headers.origin;
-      if (origin !== undefined && !selfOrigins.includes(origin)) return json(res, 403, { error: "cross-origin request rejected" });
-      let parsed;
-      try { parsed = JSON.parse(await readBody(req)); } catch { return json(res, 400, { error: "body must be JSON" }); }
-      if (!parsed || !Array.isArray(parsed.actions) || parsed.actions.length === 0) return json(res, 400, { error: "actions must be a non-empty array" });
-      const line = JSON.stringify({ type: "send", seq: ++seq, at: new Date().toISOString(), session, actions: parsed.actions });
-      fs.appendFileSync(events, line + "\n");
-      process.stdout.write(line + "\n"); // this is what wakes the agent
-      return json(res, 200, { ok: true, seq });
-    }
-    json(res, 404, { error: "not found" });
-  });
-  // Port choice: an explicit --port wins; otherwise retry last time's port (so an open tab
-  // just resumes polling after a restart) and fall back to ephemeral if it is taken.
-  const explicit = o.port !== undefined && o.port !== true;
-  let attempt = explicit ? Number(o.port) : rememberedPort(serverFile);
-  srv.on("error", (e) => {
-    if (!srv.listening && !explicit && attempt !== 0 && e.code === "EADDRINUSE") { attempt = 0; srv.listen(0, "127.0.0.1"); return; }
-    die(`server error: ${e.message}`, 1);
-  });
-  srv.on("listening", () => {
-    const { port } = srv.address();
-    const url = `http://127.0.0.1:${port}/`;
-    selfOrigins = [`http://127.0.0.1:${port}`, `http://localhost:${port}`];
-    writeJson(serverFile, { url, port, pid: process.pid, started: new Date().toISOString() });
-    print({ type: "ready", url, session });
-  });
-  srv.listen(attempt, "127.0.0.1");
-  // server.json stays on exit on purpose: it remembers the port for the next serve, and
-  // `url` checks the pid before trusting it.
-  const bye = () => process.exit(0);
-  process.on("SIGINT", bye); process.on("SIGTERM", bye); process.on("SIGHUP", bye);
-}
-
-// ---- wait (blocking, for agents without a Monitor tool) ----
-function cmdWait(o) {
-  const session = mustSession(o);
-  const events = path.join(session, "events.jsonl");
-  // No --after: everything already on disk counts as seen, snapshotted here at startup. A send
-  // that lands while this process is still booting is therefore waited past rather than
-  // returned, which is why wait mode passes --after <agent.handled> explicitly.
-  const after = o.after !== undefined && o.after !== true ? Number(o.after) : lastSeq(events);
-  const deadline = Date.now() + Number(o.timeout !== undefined && o.timeout !== true ? o.timeout : 480) * 1000;
-  const tick = () => {
-    for (const { line, ev } of readEvents(events)) {
-      if ((Number(ev.seq) || 0) > after) { process.stdout.write(line + "\n"); process.exit(0); }
-    }
-    if (Date.now() >= deadline) process.exit(3);
-    setTimeout(tick, 250);
-  };
-  tick();
-}
-
-function rememberedPort(serverFile) {
-  try { const p = Number(JSON.parse(fs.readFileSync(serverFile, "utf8")).port); return Number.isInteger(p) && p > 0 ? p : 0; } catch { return 0; }
-}
-
-// ---- url ----
-function alive(pid) { try { process.kill(pid, 0); return true; } catch { return false; } }
-function cmdUrl(o) {
-  const session = mustSession(o);
-  const serverFile = path.join(session, "server.json");
-  const deadline = Date.now() + Number(o.timeout !== undefined && o.timeout !== true ? o.timeout : 5) * 1000;
-  const tick = () => {
-    try {
-      const { url, pid } = JSON.parse(fs.readFileSync(serverFile, "utf8"));
-      if (url && (!pid || alive(pid))) { process.stdout.write(url + "\n"); process.exit(0); }
-    } catch { /* not there yet */ }
-    if (Date.now() >= deadline) die(`no running server for ${session}`, 1);
-    setTimeout(tick, 100);
-  };
-  tick();
 }
 
 // ---- glossary (bounded-context discovery: parse the repo's GLOSSARY-MAP.md) ----
@@ -652,6 +527,7 @@ function validateState(s) {
   }
 }
 
+
 function cmdPatch(o) {
   const session = mustSession(o);
   const file = path.join(session, "state.json");
@@ -685,8 +561,9 @@ function cmdPatch(o) {
   print({ ok: true, questions: qs.length, open: qs.filter(isOpen).length, handled: Number(next.agent && next.agent.handled) || 0, bytes });
 }
 
+
 const o = parseArgs(process.argv.slice(2));
-const cmds = { new: cmdNew, serve: cmdServe, sessions: cmdSessions, pending: cmdPending, wait: cmdWait, url: cmdUrl, glossary: cmdGlossary, context: cmdGlossary, adr: cmdAdr, patch: cmdPatch };
+const cmds = { new: cmdNew, sessions: cmdSessions, pending: cmdPending, glossary: cmdGlossary, context: cmdGlossary, adr: cmdAdr, patch: cmdPatch };
 // own keys only: `toString` and friends are inherited, not subcommands
 (Object.hasOwn(cmds, o._[0] ?? "") ? cmds[o._[0]]
-  : () => die("usage: server.mjs new|serve|sessions|pending|wait|url|glossary|adr|patch [--session DIR] ..."))(o);
+  : () => die("usage: server.mjs new|sessions|pending|glossary|adr|patch [--session DIR] ..."))(o);

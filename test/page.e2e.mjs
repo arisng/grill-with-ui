@@ -11,6 +11,10 @@ import assert from "node:assert/strict";
 const { chromium } = await import(process.env.PLAYWRIGHT_PKG || "@playwright/test");
 const here = dirname(fileURLToPath(import.meta.url));
 const SERVER = join(here, "..", "skills", "grill-with-ui", "server.mjs");
+// The server that serves the page is the canvas extension's, so the page that is
+// tested is the page that ships. This harness boots the same server without the SDK
+// and keeps serve's stdout contract (ready line, then one line per Send).
+const CANVAS = join(here, "..", "com.github.copilot", "extensions", "grill-with-ui-canvas", "standalone.mjs");
 const home = mkdtempSync(join(tmpdir(), "grill-e2e-home-"));
 const env = { ...process.env, GRILL_HOME: home };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -34,7 +38,7 @@ const writeState = (s) => writeFileSync(stateFile, JSON.stringify(s, null, 2));
 writeState(fixture());
 
 function startServe() {
-  const child = spawn(process.execPath, [SERVER, "serve", "--session", session], { env, stdio: ["ignore", "pipe", "inherit"] });
+  const child = spawn(process.execPath, [CANVAS, "--session", session], { env, stdio: ["ignore", "pipe", "inherit"] });
   let buf = ""; const lines = []; const waiters = [];
   child.stdout.on("data", (d) => { buf += d; let i; while ((i = buf.indexOf("\n")) >= 0) { lines.push(buf.slice(0, i)); buf = buf.slice(i + 1); waiters.splice(0).forEach((w) => w()); } });
   const nth = (n) => new Promise((res) => { const c = () => (lines.length >= n ? res(lines[n - 1]) : waiters.push(c)); c(); });

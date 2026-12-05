@@ -1,15 +1,21 @@
-// Tests for server.mjs: session creation, serve (page/state/send), wait, url, sessions, pending, patch.
+// Tests for server.mjs: session creation, sessions, pending, glossary, adr, patch.
+// The page server and the Send monitor moved to the grill-with-ui-canvas extension
+// (com.github.copilot/extensions/grill-with-ui-canvas/), so its own test suite covers
+// every route that used to be a `serve:` test here. `pending` still needs a real Send
+// source to be meaningful, so it drives the extension's standalone harness.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join, dirname } from "node:path";
+import { join, dirname, sep as pathSep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SERVER = join(here, "..", "skills", "grill-with-ui", "server.mjs");
+// The extension's server, booted without the SDK. Same HTTP surface the canvas shows.
+const CANVAS = join(here, "..", "com.github.copilot", "extensions", "grill-with-ui-canvas", "standalone.mjs");
 const home = mkdtempSync(join(tmpdir(), "grill-home-"));
 const env = { ...process.env, GRILL_HOME: home };
 const tmp = (p) => mkdtempSync(join(tmpdir(), p));
@@ -25,7 +31,7 @@ function lineReader(stream) {
   return { lines, nth };
 }
 async function startServe(session, extra = []) {
-  const child = spawn(process.execPath, [SERVER, "serve", "--session", session, ...extra], { env, stdio: ["ignore", "pipe", "inherit"] });
+  const child = spawn(process.execPath, [CANVAS, "--session", session, ...extra], { env, stdio: ["ignore", "pipe", "inherit"] });
   const out = lineReader(child.stdout);
   const ready = JSON.parse(await out.nth(1));
   const stop = () => new Promise((res) => { if (child.exitCode !== null) return res(); child.on("exit", res); child.kill(); });
@@ -38,8 +44,10 @@ test("new: outside git the key comes from the cwd; state.json skeleton is writte
   const out = newSession(cwd);
   const real = realpathSync(cwd);
   assert.equal(out.project, real);
-  assert.equal(out.key, real.replace(/^\//, "").replace(/\//g, "-"));
-  assert.ok(out.session.startsWith(join(home, "sessions", out.key) + "/"), out.session);
+  // keyOf() folds every path separator (both `/` and `\`) into `-`, so this is the
+  // same normalisation the server applies and works on POSIX and Windows alike.
+  assert.equal(out.key, real.replace(/^[\\/]+/, "").replace(/[\\/:]+/g, "-"));
+  assert.ok(out.session.startsWith(join(home, "sessions", out.key) + pathSep), out.session);
   const state = JSON.parse(readFileSync(join(out.session, "state.json"), "utf8"));
   assert.equal(state.topic, "Fonts");
   assert.deepEqual(state.questions, []);
@@ -91,196 +99,6 @@ test("new: a git repo and one of its worktrees share one key; two sessions never
   assert.equal(a.project, realpathSync(repo));
   assert.equal(b.project, realpathSync(repo));
   assert.notEqual(a.session, c.session);
-});
-
-test("serve: ready line + server.json, page, state, send appends the same line it prints, bad bodies are 400, seq survives restart", async (t) => {
-  const { session } = newSession(tmp("grill-s-"));
-  const s = await startServe(session); t.after(s.stop);
-  assert.equal(s.ready.type, "ready");
-  assert.match(s.ready.url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
-  assert.equal(s.ready.session, session);
-  assert.equal(JSON.parse(readFileSync(join(session, "server.json"), "utf8")).url, s.ready.url);
-
-  const html = await (await fetch(s.ready.url)).text();
-  assert.match(html, /<textarea/);
-  const state = await (await fetch(s.ready.url + "state")).json();
-  assert.equal(state.topic, "Fonts");
-
-  const actions = [{ q: "q1", type: "answer", kind: "text", text: "B, bundle them" }];
-  const r1 = await post(s.ready.url, { actions });
-  assert.equal(r1.status, 200);
-  assert.deepEqual(await r1.json(), { ok: true, seq: 1 });
-  const ev = JSON.parse(await s.out.nth(2));
-  assert.equal(ev.type, "send"); assert.equal(ev.seq, 1); assert.equal(ev.session, session);
-  assert.deepEqual(ev.actions, actions);
-  assert.match(ev.at, /^\d{4}-\d{2}-\d{2}T/);
-  const fileLines = readFileSync(join(session, "events.jsonl"), "utf8").trim().split("\n");
-  assert.equal(fileLines.length, 1);
-  assert.equal(fileLines[0], s.out.lines[1]);
-
-  assert.equal((await post(s.ready.url, "nope")).status, 400);
-  assert.equal((await post(s.ready.url, { actions: [] })).status, 400);
-  assert.equal((await post(s.ready.url, { actions: "x" })).status, 400);
-  await sleep(100);
-  assert.equal(s.out.lines.length, 2, "bad bodies print nothing");
-  assert.equal(readFileSync(join(session, "events.jsonl"), "utf8").trim().split("\n").length, 1);
-
-  await s.stop();
-  const s2 = await startServe(session); t.after(s2.stop);
-  const r2 = await post(s2.ready.url, { actions: [{ q: "q1", type: "thread", text: "why not C?" }] });
-  assert.deepEqual(await r2.json(), { ok: true, seq: 2 });
-  assert.equal(JSON.parse(await s2.out.nth(2)).seq, 2);
-});
-
-test("serve: /send rejects a mismatched Origin, allows same-origin and no-Origin requests", async (t) => {
-  const { session } = newSession(tmp("grill-o-"));
-  const s = await startServe(session); t.after(s.stop);
-  const actions = [{ q: "q1", type: "defer" }];
-  const withOrigin = (origin, contentType = "application/json") =>
-    fetch(s.ready.url + "send", { method: "POST", headers: { "content-type": contentType, origin }, body: JSON.stringify({ actions }) });
-
-  assert.equal((await post(s.ready.url, { actions })).status, 200, "no Origin header (curl, wait mode, tests) is allowed");
-  assert.equal((await withOrigin(s.ready.url.slice(0, -1))).status, 200, "the page's own origin is allowed");
-  const port = Number(new URL(s.ready.url).port);
-  assert.equal((await withOrigin(`http://localhost:${port}`)).status, 200, "the same server opened as localhost is allowed");
-  assert.equal((await withOrigin(`http://localhost:${port + 1}`)).status, 403, "localhost on another port is still rejected");
-  assert.equal((await withOrigin("https://evil.example", "text/plain")).status, 403, "a foreign origin is rejected even as a no-preflight content-type");
-  assert.equal((await withOrigin("null")).status, 403, "the sandboxed visual iframe's opaque origin is rejected too");
-
-  assert.equal(readFileSync(join(session, "events.jsonl"), "utf8").trim().split("\n").length, 3, "only the three accepted sends landed");
-});
-
-test("wait: blocks for a seq newer than --after (default: current last), prints it, exits 0; exit 3 on timeout", async (t) => {
-  const { session } = newSession(tmp("grill-w-"));
-  const s = await startServe(session); t.after(s.stop);
-  await post(s.ready.url, { actions: [{ q: "q1", type: "defer" }] });
-  await s.out.nth(2);
-
-  const w = spawn(process.execPath, [SERVER, "wait", "--session", session, "--after", "1", "--timeout", "5"], { env, stdio: ["ignore", "pipe", "inherit"] });
-  const wo = lineReader(w.stdout);
-  await sleep(400);
-  assert.equal(wo.lines.length, 0, "nothing printed before a new send");
-  await post(s.ready.url, { actions: [{ q: "q1", type: "answer", kind: "option", option: "A" }] });
-  const code = await new Promise((res) => w.on("exit", res));
-  assert.equal(code, 0);
-  assert.equal(wo.lines.length, 1);
-  assert.equal(JSON.parse(wo.lines[0]).seq, 2);
-
-  // The default --after latches the last seq on disk as the process starts, so a send that
-  // lands while node is still booting counts as already-seen and this wait blocks on it.
-  // Sleeping before the post bets on cold-start time and loses that bet on a loaded machine.
-  // Post until the wait answers instead, and assert on what it printed rather than on how
-  // many tries it took.
-  const w2 = spawn(process.execPath, [SERVER, "wait", "--session", session, "--timeout", "20"], { env, stdio: ["ignore", "pipe", "inherit"] });
-  const wo2 = lineReader(w2.stdout);
-  const exited2 = new Promise((res) => w2.on("exit", res));
-  for (let i = 0; i < 80 && !wo2.lines.length; i++) {
-    await post(s.ready.url, { actions: [{ q: "q1", type: "reopen" }] });
-    await sleep(250);
-  }
-  assert.equal(await exited2, 0);
-  const seen2 = JSON.parse(wo2.lines[0]);
-  assert.ok(seen2.seq > 2, `default --after skips everything already on disk (printed seq ${seen2.seq})`);
-  assert.equal(seen2.actions[0].type, "reopen", "and prints a send that arrived after it started");
-
-  const w3 = spawn(process.execPath, [SERVER, "wait", "--session", session, "--timeout", "0.5"], { env, stdio: ["ignore", "pipe", "inherit"] });
-  const wo3 = lineReader(w3.stdout);
-  assert.equal(await new Promise((res) => w3.on("exit", res)), 3);
-  assert.equal(wo3.lines.length, 0);
-});
-
-test("serve: /visual serves the session's visual.html (no-store), 404 JSON when absent", async (t) => {
-  const { session } = newSession(tmp("grill-v-"));
-  const s = await startServe(session); t.after(s.stop);
-  const miss = await fetch(s.ready.url + "visual");
-  assert.equal(miss.status, 404);
-  assert.deepEqual(await miss.json(), { error: "no visual" });
-  const html = "<!doctype html><title>v</title><h1>Prototype</h1>";
-  writeFileSync(join(session, "visual.html"), html);
-  const hit = await fetch(s.ready.url + "visual?v=1");
-  assert.equal(hit.status, 200);
-  assert.match(hit.headers.get("content-type"), /^text\/html/);
-  assert.equal(hit.headers.get("cache-control"), "no-store");
-  assert.equal(await hit.text(), html);
-});
-
-test("serve: /glossary serves the project's GLOSSARY.md (no-store), 404 JSON when absent", async (t) => {
-  const { session, project } = newSession(tmp("grill-glo-"));
-  const md = "# Glossary\n\n## Language\n\n**Grill**: ask one thing.\n";
-  writeFileSync(join(project, "GLOSSARY.md"), md);
-  const s = await startServe(session); t.after(s.stop);
-  const hit = await fetch(s.ready.url + "glossary");
-  assert.equal(hit.status, 200);
-  assert.ok(hit.headers.get("content-type").startsWith("text/markdown"));
-  assert.ok(hit.headers.get("cache-control").includes("no-store"));
-  assert.equal(await hit.text(), md);
-  unlinkSync(join(project, "GLOSSARY.md"));
-  const miss = await fetch(s.ready.url + "glossary?v=1");
-  assert.equal(miss.status, 404);
-  assert.deepEqual(await miss.json(), { error: "no glossary" });
-});
-
-test("serve: a legacy CONTEXT.md and the /context alias still serve (pre-rename repo)", async (t) => {
-  const { session, project } = newSession(tmp("grill-ctxlegacy-"));
-  const md = "# Legacy glossary\n";
-  writeFileSync(join(project, "CONTEXT.md"), md);
-  const s = await startServe(session); t.after(s.stop);
-  const alias = await fetch(s.ready.url + "context");
-  assert.equal(alias.status, 200, "/context is the pre-rename alias");
-  assert.equal(await alias.text(), md, "a repo with only a legacy CONTEXT.md still serves it");
-  const viaNew = await fetch(s.ready.url + "glossary?v=1");
-  assert.equal(viaNew.status, 200, "/glossary falls back to the legacy file when GLOSSARY.md is absent");
-  assert.equal(await viaNew.text(), md);
-  unlinkSync(join(project, "CONTEXT.md"));
-  const miss = await fetch(s.ready.url + "glossary?v=2");
-  assert.equal(miss.status, 404, "neither file is no glossary");
-});
-
-test("serve: /glossary serves finished.glossary when Finish recorded a path inside the project", async (t) => {
-  const { session, project } = newSession(tmp("grill-gloshard-"));
-  const folder = join(project, "src", "Modules", "Billing");
-  mkdirSync(folder, { recursive: true });
-  const scoped = "# Billing glossary\n";
-  writeFileSync(join(folder, "GLOSSARY.md"), scoped);
-  const st = stateOf(session);
-  st.finished = { doc: ".grill-with-ui/261002-billing/design.md", glossary: "src/Modules/Billing/GLOSSARY.md", at: new Date().toISOString() };
-  writeFileSync(join(session, "state.json"), JSON.stringify(st));
-  const s = await startServe(session); t.after(s.stop);
-  const hit = await fetch(s.ready.url + "glossary");
-  assert.equal(hit.status, 200);
-  assert.equal(await hit.text(), scoped, "the glossary Finish wrote in a bounded context is what the panel reads");
-  unlinkSync(join(folder, "GLOSSARY.md"));
-  const miss = await fetch(s.ready.url + "glossary?v=1");
-  assert.equal(miss.status, 404, "no recorded file is no glossary, never a silent fallthrough");
-  assert.deepEqual(await miss.json(), { error: "no glossary" });
-});
-
-test("serve: a pre-rename finished.context record still serves its file", async (t) => {
-  const { session, project } = newSession(tmp("grill-ctxfield-"));
-  const folder = join(project, "src", "Modules", "Billing");
-  mkdirSync(folder, { recursive: true });
-  const scoped = "# Billing glossary (legacy record)\n";
-  writeFileSync(join(folder, "CONTEXT.md"), scoped);
-  const st = stateOf(session);
-  st.finished = { doc: "design.md", context: "src/Modules/Billing/CONTEXT.md", at: new Date().toISOString() };
-  writeFileSync(join(session, "state.json"), JSON.stringify(st));
-  const s = await startServe(session); t.after(s.stop);
-  const hit = await fetch(s.ready.url + "glossary");
-  assert.equal(hit.status, 200, "finished.context written before the rename is still honoured");
-  assert.equal(await hit.text(), scoped);
-});
-
-test("serve: /glossary ignores a finished.glossary that escapes the project and serves the root file", async (t) => {
-  const { session, project } = newSession(tmp("grill-gloout-"));
-  const root = "# Root glossary\n";
-  writeFileSync(join(project, "GLOSSARY.md"), root);
-  const st = stateOf(session);
-  st.finished = { doc: "design.md", glossary: join(tmp("grill-elsewhere-"), "GLOSSARY.md"), at: new Date().toISOString() };
-  writeFileSync(join(session, "state.json"), JSON.stringify(st));
-  const s = await startServe(session); t.after(s.stop);
-  const hit = await fetch(s.ready.url + "glossary");
-  assert.equal(hit.status, 200);
-  assert.equal(await hit.text(), root, "an out-of-project path never wins over the root file");
 });
 
 test("glossary: parses GLOSSARY-MAP.md into bounded-context locations; no map means no contexts", () => {
@@ -425,51 +243,6 @@ test("the ADR template carries every section, and domain-brief.md names the file
     assert.ok(tpl.includes(h), `adr-template.md must carry ${h}`);
   assert.ok(readFileSync(join(here, "..", "skills", "grill-with-ui", "domain-brief.md"), "utf8").includes("adr-template.md"),
     "domain-brief.md must name the template the agent copies");
-});
-
-test('serve: /glossary with state.json corrupted before any read → 404 {"error":"no state"}', async (t) => {
-  const { session } = newSession(tmp("grill-cs-"));
-  // Corrupt BEFORE this serve process's first GET: one good read would keep lastGoodState
-  // and serve it stale. Never GET /state first here — that would populate it.
-  writeFileSync(join(session, "state.json"), "{ not json");
-  const s = await startServe(session); t.after(s.stop);
-  const r = await fetch(s.ready.url + "glossary");
-  assert.equal(r.status, 404);
-  assert.deepEqual(await r.json(), { error: "no state" });
-});
-
-test('serve: /glossary with project missing from state → 404 {"error":"no project"}', async (t) => {
-  const { session } = newSession(tmp("grill-cp-"));
-  applied(session, { project: null }); // sanctioned: null deletes the key; validateState only checks if-present
-  const s = await startServe(session); t.after(s.stop);
-  const r = await fetch(s.ready.url + "glossary");
-  assert.equal(r.status, 404);
-  assert.deepEqual(await r.json(), { error: "no project" });
-});
-
-test("url: prints the running server's url; fails fast when there is none", async (t) => {
-  const { session } = newSession(tmp("grill-u-"));
-  assert.throws(() => run(["url", "--session", session, "--timeout", "0.3"]));
-  const s = await startServe(session); t.after(s.stop);
-  assert.equal(run(["url", "--session", session]), s.ready.url);
-});
-
-test("serve: reuses the last port from server.json, falls back to ephemeral when it is taken; --port wins", async (t) => {
-  const { session } = newSession(tmp("grill-p-"));
-  const s1 = await startServe(session); t.after(s1.stop);
-  const port = Number(new URL(s1.ready.url).port);
-  assert.equal(JSON.parse(readFileSync(join(session, "server.json"), "utf8")).port, port);
-  await s1.stop();
-  const s2 = await startServe(session); t.after(s2.stop);
-  assert.equal(s2.ready.url, s1.ready.url, "same port after restart");
-  await s2.stop();
-  const blocker = createServer(); await new Promise((r) => blocker.listen(port, "127.0.0.1", r)); t.after(() => blocker.close());
-  const s3 = await startServe(session); t.after(s3.stop);
-  assert.notEqual(new URL(s3.ready.url).port, String(port), "falls back when the port is taken");
-  assert.equal((await fetch(s3.ready.url + "state")).status, 200);
-  await s3.stop(); await new Promise((r) => blocker.close(r));
-  const s4 = await startServe(session, ["--port", "0"]); t.after(s4.stop);
-  assert.notEqual(new URL(s4.ready.url).port, String(port), "explicit --port 0 skips reuse");
 });
 
 test("sessions: lists this project's sessions newest first, unfinished by default, --all includes finished", async () => {
@@ -953,56 +726,6 @@ test("patch: --file reads the patch from a file instead of stdin", () => {
   assert.equal(JSON.parse(r.out).handled, 7);
   assert.equal(stateOf(session).questions[0].status, "deferred");
   rejected(session, undefined, /no-such/, ["--file", join(tmp("grill-pf-"), "no-such.json")]);
-});
-
-test("patch round trip: new → patch round 1 → serve → POST /send → patch the handling → GET /state reflects it", async (t) => {
-  const { session } = newSession(tmp("grill-rt-"), "Round trip");
-  // The patches below are the SKILL.md shapes, with no times in them: the server stamps them.
-  const r1 = applied(session, {
-    agent: { status: "waiting" },
-    terms: [{ term: "send", def: "One press of Send to Agent.", avoid: ["submit"] }],
-    questions: [
-      { id: "q1", round: 1, title: "Storage", body: "Where state lives.", options: [{ k: "A", text: "Files" }, { k: "B", text: "SQLite" }], rec: { option: "A", why: "No dependency." } },
-      { id: "q2", round: 1, title: "Transport", body: "How the page talks.", options: [{ k: "A", text: "Polling" }, { k: "B", text: "SSE" }], rec: { option: "A", why: "Simplest." } },
-    ],
-  });
-  assert.deepEqual(JSON.parse(r1.out), { ok: true, questions: 2, open: 2, handled: 0, bytes: statSync(join(session, "state.json")).size });
-
-  const s = await startServe(session); t.after(s.stop);
-  let st = await (await fetch(s.ready.url + "state")).json();
-  assert.deepEqual(st.questions.map((q) => [q.id, q.status]), [["q1", "open"], ["q2", "open"]]);
-  assert.equal(st.agent.status, "waiting");
-
-  const actions = [{ q: "q1", type: "answer", kind: "accept" }, { q: "q2", type: "thread", text: "Why not SSE?" }];
-  assert.deepEqual(await (await post(s.ready.url, { actions })).json(), { ok: true, seq: 1 });
-  const ev = JSON.parse(await s.out.nth(2));
-
-  applied(session, { agent: { status: "working" } });
-  const working = (await (await fetch(s.ready.url + "state")).json()).agent;
-  assert.equal(working.status, "working");
-  assert.match(working.since, ISO);
-  assert.ok(Date.parse(working.since) >= Date.parse(ev.at), `agent.since (${working.since}) stamped when work began, after the send (${ev.at})`);
-
-  const r2 = applied(session, {
-    agent: { status: "waiting", handled: ev.seq },
-    questions: [
-      { id: "q1", status: "answered", answer: { kind: "accept" } },
-      { id: "q2", thread: [{ who: "user", text: "Why not SSE?", at: ev.at }, { who: "agent", text: "Polling survives a server restart with no reconnect logic." }] },
-      { id: "q3", round: 2, deps: ["q1"], title: "File layout", body: "With files settled in Q1.", options: [{ k: "A", text: "One folder" }], rec: { option: "A", why: "Easy to find." } },
-    ],
-  });
-  assert.deepEqual(JSON.parse(r2.out), { ok: true, questions: 3, open: 2, handled: 1, bytes: statSync(join(session, "state.json")).size });
-
-  st = await (await fetch(s.ready.url + "state")).json();
-  assert.deepEqual(st.agent.handled, 1);
-  assert.equal(st.agent.status, "waiting");
-  assert.ok(Date.parse(st.agent.since) >= Date.parse(working.since), "agent.since restamped when waiting began");
-  assert.deepEqual(st.questions.map((q) => [q.id, q.status, q.round]), [["q1", "answered", 1], ["q2", "open", 1], ["q3", "open", 2]]);
-  assert.deepEqual(st.questions[0].answer, { kind: "accept" });
-  assert.deepEqual(st.questions[1].thread.map((m) => m.who), ["user", "agent"]);
-  assert.match(st.questions[1].thread[1].at, ISO);
-  assert.equal(st.terms[0].term, "send");
-  assert.equal(run(["pending", "--session", session]), "", "nothing left to replay");
 });
 
 test("cli: an unknown subcommand prints usage and exits 2, including inherited names like toString", () => {
