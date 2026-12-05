@@ -1,6 +1,6 @@
 # Commit Scope Constitution
 
-Last Updated: 2026-11-27
+Last Updated: 2026-12-05
 
 ## Purpose
 
@@ -64,8 +64,8 @@ Conventional Commits (Tier 1) and the extended `agent`/`copilot`/
 ### `copilot` (Tier 2 — GitHub Copilot assets)
 
 - `extension`: Copilot extension sources that ship with the repository
-  (`.github/extensions/<name>/**` — the entry `extension.mjs`, its manifest,
-  and its tests).
+  (`com.github.copilot/extensions/<name>/**` — the entry `extension.mjs`, its
+  modules and assets, and its tests).
 - `instruction`: repository Copilot instructions
   (`.github/copilot-instructions.md`).
 - `mcp`: MCP server configuration (`.mcp.json` at the repository root; formerly
@@ -132,6 +132,25 @@ Conventional Commits (Tier 1) and the extended `agent`/`copilot`/
 
 ## Amendment History
 
+### 2026-12-05 - Amendment #11
+
+**Changes:**
+- Repointed the `copilot`/`extension` scope from `.github/extensions/<name>/**` to
+  `com.github.copilot/extensions/<name>/**`, and added the extension's own tests and
+  assets to the definition.
+
+**Rationale:**
+The grill-monitor extension became a canvas extension and moved to the Agent Plugins
+1.0.0 §8.2 reverse-domain namespace directory, which is the only bundled location this
+host's loader reads. The scope's meaning (Copilot extension sources that ship with the
+repository) is unchanged; only the path moved, and it moved in the same commit series
+that deleted the old tree. Leaving the definition on the deleted path would send the
+next commit to a directory that no longer exists.
+
+**Migration Notes:**
+No history rewriting; the covering commits move and delete the tree in the same series.
+Earlier commits keep their historical path.
+
 ### 2026-11-27 - Amendment #10
 
 **Changes:**
@@ -195,8 +214,9 @@ No history rewriting; the covering commit moves the file in the same series.
 
 **Rationale:**
 The fork ships a root `plugin.json` so `copilot plugin install
-arisng/grill-with-ui` installs the skill and the grill-monitor extension
-together. The manifest is Copilot distribution metadata — not an extension
+arisng/grill-with-ui` installs the skill and the `grill-interview` canvas
+together (the canvas lives under the `com.github.copilot/extensions/` namespace).
+The manifest is Copilot distribution metadata — not an extension
 source, an instruction, an MCP config, a memory file, or a project skill — so
 no existing scope fit.
 
@@ -211,11 +231,13 @@ No history rewriting; the scope is new, so no earlier commit is affected.
   entry `extension.mjs`, its manifest, and its tests).
 
 **Rationale:**
-The grill-monitor extension (`.github/extensions/grill-monitor/`) is a Copilot
-asset that ships beside the skill but is neither a repository instruction, an
-MCP configuration, a memory file, nor a project skill, so no existing `copilot`
-scope fit. Tier-2 scopes name the artifact category, so the scope is
-`extension` and the subject names the instance.
+The canvas extension (`com.github.copilot/extensions/grill-with-ui-canvas/`) is a
+Copilot asset that ships inside the plugin beside the skill but is neither a
+repository instruction, an MCP configuration, a memory file, nor a project skill,
+so no existing `copilot` scope fit. Tier-2 scopes name the artifact category, so
+the scope is `extension` and the subject names the instance. (Amendment #6 placed
+it at `.github/extensions/grill-monitor/`; the Agent Plugins §8 namespace move —
+2026-12-04 — put it under `com.github.copilot/`, which the loader actually reads.)
 
 **Migration Notes:**
 No history rewriting; the scope is new, so no earlier commit is affected.
