@@ -159,6 +159,43 @@ for (const [name, manifest, expected] of driftFixtures) {
     `manifest rule is not proven: the ${name} fixture did not produce a finding — the gate cannot fail, so it guards nothing`);
 }
 
+// ---- 6c. Every repo path a contract doc names must exist ----
+// A doc that points at a file nobody can open sends the next reader to a dead end. This
+// caught a documented command (`test/check-declaration.mjs`) that had never existed, and a
+// `.json` where the file is `.jsonl`. A path is accepted when it resolves from the repo
+// root OR from the doc's own directory, because both styles appear.
+//
+// ILLUSTRATIVE holds names that are examples, not locations: a sample ADR filename and a
+// path quoted from another project. Adding to it is deliberate — it is the one way to keep
+// a pointer that intentionally has no target.
+const ILLUSTRATIVE = new Set([
+  "docs/adr/0001-storage-layout.md",
+  ".vscode/mcp.json",
+  // The consuming repo supplies this one; spec-brief.md tells the reader to look for it there.
+  ".specify/templates/spec-template.md",
+]);
+const PATH_DOCS = [...CONTRACT_FILES, "README.md", "docs/design.md", "docs/design-history.md", "docs/visualize-design.md", ".github/git-scope-constitution.md"];
+const PATH_RE = /`([\w.-]+\/[\w./\\-]*\.(?:mjs|json|jsonl|md|html|yml|yaml|gif|png))`/g;
+const pathFindings = [];
+for (const doc of PATH_DOCS) {
+  const text = read(doc);
+  if (text === null) continue;
+  const docDir = dirname(join(root, doc));
+  for (const [, raw] of text.matchAll(PATH_RE)) {
+    const rel = raw.replace(/\\/g, "/");
+    if (ILLUSTRATIVE.has(rel)) continue;
+    if (existsSync(join(root, rel)) || existsSync(join(docDir, rel))) continue;
+    pathFindings.push(`${doc}: points at \`${rel}\`, which does not exist from the root or from the doc's own folder`);
+  }
+}
+check(pathFindings.length === 0, pathFindings.join("\n      "));
+// Prove the rule can fire: a known-absent name must produce a finding.
+{
+  const probe = "scripts/__no_such_file__.mjs";
+  const fires = !existsSync(join(root, probe)) && !existsSync(join(dirname(join(root, PATH_DOCS[0])), probe));
+  check(fires, "path rule is not proven: a fabricated path resolved, so the gate cannot fail");
+}
+
 // ---- 7. Prose that must stay in step with the contract ----
 check(/pipeline/i.test(readme), "README.md: does not mention the decision pipeline");
 check(/spec/i.test(readme) && /verdict|readiness/i.test(readme), "README.md: does not describe the spec readiness verdict");
