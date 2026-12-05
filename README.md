@@ -18,16 +18,16 @@ cons of Q6's options, **Visualize** draws the design so far as a prototype, and 
 feedback thread redraws it as v2 with the change asked for. Recorded against a real session by
 [`design/record-demo.mjs`](design/record-demo.mjs).
 
-Under the hood it is small on purpose: one Node script and one HTML file, no dependencies,
+Under the hood it is small on purpose: one Node script and one HTML page, no dependencies,
 no build step. The agent owns `state.json` and changes it only through
 `node server.mjs patch`, sending just what changed as a small JSON patch that the script
 merges, validates, and writes atomically; a whole-file rewrite would put the entire state
 (60 KB by the end of a long grill) into the agent's context on every turn. The page appends
-one line per Send to `events.jsonl`; the server that serves the page is also the process
-whose output a persistent Monitor delivers to the agent, and on Copilot the grill-monitor
-extension plays that listener so the agent wakes exactly once per Send. Whatever the
-listener, a page server alone cannot wake an ended agent turn. Submissions made while the
-agent is not listening remain queued for resume.
+one line per Send to `events.jsonl`, and the process that serves the page is the process
+that wakes the agent — so on Copilot the **`grill-interview` canvas extension** owns both:
+it starts the page server, keeps it for as long as a panel is open, and delivers each
+Send to the chat as exactly one turn. A page server alone cannot wake an ended agent turn,
+and Sends made while the agent is not listening stay queued on disk for resume.
 
 ## Install
 
@@ -46,14 +46,13 @@ copilot plugin install grill-with-ui@grill-with-ui
 
 )
 
-The plugin delivers the skill. A Copilot plugin cannot install SDK extensions, so the
-**grill-monitor extension** — the waker that delivers each browser Send to the agent as
-one turn — is installed from the bundle with `task ext-install` (see the manual route
-below), or by copying `.github/extensions/grill-monitor` into `~/.copilot/extensions/`.
-Restart the session (CLI) or reload extensions (VS Code, the app) so the host loads it.
-Since v0.8.0 the skill *requires* this extension on Copilot: when `grill_attach` is
-missing the agent stops at an installation gate and offers these commands instead of
-interviewing.
+One install delivers **both** components: the skill, and the `grill-interview` canvas
+extension that serves the page and wakes the agent once per Send. The extension ships in
+the plugin's `com.github.copilot/extensions/` namespace, so the plugin loader finds it —
+there is nothing to copy by hand and no `task ext-install` to run. Restart the session
+(CLI) or reload extensions (VS Code, the app) so the host loads it. The skill *requires*
+this extension on Copilot: when `grill_attach` is missing the agent stops at an
+installation gate and offers these commands instead of interviewing.
 
 **Claude Code — skill folder only** (its persistent Monitor needs no extension):
 
@@ -62,31 +61,32 @@ git clone https://github.com/arisng/grill-with-ui ~/Projects/grill-with-ui
 ln -s ~/Projects/grill-with-ui/skills/grill-with-ui ~/.claude/skills/grill-with-ui
 ```
 
-**Manual Copilot route** (no plugin CLI handy): clone as above, then from the clone
-`task ext-install` (copies the extension into `~/.copilot/extensions/`) and symlink
-`skills/grill-with-ui` into `~/.agents/skills/`. Node 20 or newer is the only
-requirement.
+**Manual Copilot route** (no plugin CLI handy): clone as above, symlink
+`skills/grill-with-ui` into `~/.agents/skills/`, and symlink the canvas extension
+`com.github.copilot/extensions/grill-with-ui-canvas` into `~/.copilot/extensions/`. Node 20
+or newer is the only requirement.
 
 ### Upgrading an older install
 
 Older installs carry manual copies that can shadow the plugin's — clean before (or the
 skill's Installation gate cleans for you):
 
-1. Remove the pre-plugin extension: `rm -rf ~/.copilot/extensions/grill-monitor`
-   (Windows: `Remove-Item -Recurse -Force`). If `~/.agents/skills/grill-with-ui` is a
-   flat copy — `SKILL.md` next to `server.mjs` — remove that folder too; keep
-   `~/.claude/skills/` (Claude Code) untouched. Skills-CLI trackers: delete the
-   `grill-with-ui` lock entry, or set its `skillPath` to
-   `skills/grill-with-ui/SKILL.md`.
+1. Remove the retired pre-canvas extension: `rm -rf ~/.copilot/extensions/grill-monitor`
+   (Windows: `Remove-Item -Recurse -Force`). That folder was what the old
+   `task ext-install` created, and it is now a zombie: it holds the old tool names and
+   silently blocks the canvas. If `~/.agents/skills/grill-with-ui` is a flat copy —
+   `SKILL.md` next to `server.mjs` — remove that folder too; keep `~/.claude/skills/`
+   (Claude Code) untouched. Skills-CLI trackers: delete the `grill-with-ui` lock entry,
+   or set its `skillPath` to `skills/grill-with-ui/SKILL.md`.
 2. `copilot plugin marketplace update grill-with-ui && copilot plugin update grill-with-ui`
    (or install fresh with `copilot plugin install grill-with-ui@grill-with-ui`).
-3. (Re)install the extension the plugin cannot deliver: `task ext-install` from a clone,
-   or copy the bundle's `.github/extensions/grill-monitor` into
-   `~/.copilot/extensions/grill-monitor`.
-4. Restart the session — extensions and skills snapshot at start.
-5. Verify: `copilot plugin list` shows `grill-with-ui@grill-with-ui (v0.12.0)` enabled,
-   and `grill_status` answers in chat. Existing grills under `~/.grill-with-ui/` need no
-   migration.
+3. Restart the session — extensions and skills snapshot at start.
+4. Verify: `copilot plugin list` shows `grill-with-ui@grill-with-ui (v0.13.0)` enabled,
+   and `grill_status` answers in chat with `canvas: "grill-interview"`. If it answers
+   without that key, step 1 did not take effect: the loaded copy is still the old one.
+   Existing grills under `~/.grill-with-ui/` need no migration — staged answers moved from
+   the browser into the session's `ui.json`, and the page imports an old tab's staged
+   answers on first contact.
 
 This repository is a fork of [jasonku09/grill-with-ui](https://github.com/jasonku09/grill-with-ui),
 which remains the upstream code source. The fork adds the decision pipeline (a `GLOSSARY.md`
@@ -110,15 +110,16 @@ Where each agent looks, and how to start a grill once it is there:
 Paths are from each product's documentation as of September 2026; `/skills` (Codex,
 Gemini CLI) or the agent's skill picker will show whether the install landed. The skill's
 description names the phrase "grill with ui", so plain language works on every agent.
-One caveat since v0.8.0: the fork's contract requires the grill-monitor extension on any
-harness without a persistent Monitor, so Codex/Gemini/Cursor can only grill through the
-upstream's wait mode — use [upstream](https://github.com/jasonku09/grill-with-ui) there.
+One caveat since v0.8.0: the fork's contract requires a listener on any harness without a
+persistent Monitor. On Copilot that is the canvas extension; harnesses with neither — Codex,
+Gemini, Cursor — can only grill through the upstream's wait mode, so use
+[upstream](https://github.com/jasonku09/grill-with-ui) there.
 
 What the agent needs at run time:
 
 - **A shell tool and Node 20+.** Claude Code is woken per Send by its persistent Monitor
-  tool; GitHub Copilot uses **Extension monitor** — the grill-monitor extension polls and
-  wakes the agent once per Send. With neither listener the skill stops and runs its
+  tool; GitHub Copilot uses the **`grill-interview` canvas** — the extension serves the page
+  and wakes the agent once per Send. With neither listener the skill stops and runs its
   installation gate rather than polling. The agent keeps listening after replies and
   completed visuals, until the user finishes or explicitly pauses; a running server is
   not a substitute for that listener.
@@ -251,11 +252,16 @@ Session state lives outside your repo, so there is nothing to gitignore:
 ```
 ~/.grill-with-ui/sessions/<project-key>/<YYYYMMDD-HHMMSS>/
   state.json     written only by the agent, through `patch` (questions, recommendations, threads, status)
-  events.jsonl   appended only by the page, one line per Send
-  server.json    url, port and pid of the running server
-  monitor.json   written only by the grill-monitor extension — its single-waiter lock (Extension monitor mode)
+  events.jsonl   appended only by the canvas extension, one line per Send
+  ui.json        staged answers and drafts, written only by the canvas extension server (page-owned)
   visual.html    the prototype or diagram, drawn by the agent's subagent, served at /visual
 ```
+
+`ui.json` is what makes a canvas panel safe: staged answers used to live in the browser's
+`localStorage`, keyed by the page's origin — but a canvas picks a fresh ephemeral port on
+every start, so the origin changes and the staged answers vanished. They now belong to the
+session, which is the real identity; the page imports an old tab's value once on first
+contact, so an in-flight interview does not lose anything.
 
 `<project-key>` is the git common root of the project with slashes turned into dashes, so
 every worktree of a repo sees the same sessions; outside git it is the working directory.
@@ -288,30 +294,35 @@ an issue — the issue owns *what*, the spec *how*, the ADR *why* — and accept
 in the issue.
 
 In this repo, `skills/grill-with-ui/` holds the installable skill — `SKILL.md` (the
-prompt the agent follows), `server.mjs` (the server and CLI), `page.html` (the page),
-`writing-clarity.md` (its writing rules), `visual-brief.md` (the visual subagent's
-contract), and `domain-brief.md` + `adr-template.md` (the standing docs it writes and
-their shape) — while `plugin.json` at the root makes it installable with
-`copilot plugin install` (an Agent Plugins 1.0.0 manifest; the `skills/` directory is
-discovered by convention), and `.github/plugin/marketplace.json` registers the repo as
-its own marketplace. Also at the root: `test/`, `.github/extensions/grill-monitor/`
-(the Copilot extension and its tests), and `design/` + `docs/design.md` (how it was
-designed). `design/record-demo.mjs` re-records the GIF above by driving the real page;
-it needs Playwright and `ffmpeg`.
+prompt the agent follows), `server.mjs` (the CLI and the state.json merge), `page.html`
+(the shipped page, mirrored into the canvas extension), `writing-clarity.md` (its writing
+rules), `visual-brief.md` (the visual subagent's contract), and `domain-brief.md` +
+`adr-template.md` (the standing docs it writes and their shape) — while
+`com.github.copilot/extensions/grill-with-ui-canvas/` holds the Copilot canvas: one
+`extension.mjs` (wiring), `extension.json` (dormant-until-first-use declarations),
+`store.mjs`, `http-server.mjs`, `monitor.mjs`, `ui/page.html`, and a `standalone.mjs`
+harness for the browser tests. `plugin.json` at the root makes it installable with
+`copilot plugin install` (an Agent Plugins 1.0.0 manifest; `skills/` is discovered by
+convention and the canvas lives under the `com.github.copilot` namespace), and
+`.github/plugin/marketplace.json` registers the repo as its own marketplace. Also at the
+root: `test/`, and `design/` + `docs/design.md` (how it was designed).
+`design/record-demo.mjs` re-records the GIF above by driving the real page; it needs
+Playwright and `ffmpeg`.
 
 ## Server commands
 
 ```
 node skills/grill-with-ui/server.mjs new      --topic T [--intent I] [--doc P]     create a session, print its folder
-node skills/grill-with-ui/server.mjs serve    --session DIR [--port N]             serve the page; print one line per Send
 node skills/grill-with-ui/server.mjs sessions [--all]                               list this project's sessions
 node skills/grill-with-ui/server.mjs pending  --session DIR                         print sends past agent.handled
-node skills/grill-with-ui/server.mjs wait     --session DIR [--after N] [--timeout S]  block until the next send (exit 3 on timeout)
-node skills/grill-with-ui/server.mjs url      --session DIR [--timeout S]           print the running server's url
-node skills/grill-with-ui/server.mjs context  --session DIR                          print the glossary and ADR locations for this repo
+node skills/grill-with-ui/server.mjs glossary --session DIR                         print the glossary and ADR locations for this repo
 node skills/grill-with-ui/server.mjs adr      --session DIR --folder F --title T     scaffold one ADR file from adr-template.md
 node skills/grill-with-ui/server.mjs patch    --session DIR [--file P]              apply a JSON patch (stdin or P) to state.json
 ```
+
+There is no `serve`, `wait` or `url`: serving the page and watching for Sends are the
+canvas extension's job, and `task serve` (the standalone harness) exists only to debug a
+page in a browser you control.
 
 `adr` claims the next free `NNNN` in the folder (never overwriting an existing file),
 writes the title, status, date and author, and leaves the sections for the agent to fill;
@@ -332,8 +343,8 @@ node scripts/ci.mjs --fast    # everything except the browser suites
 # or, with Task (taskfile.dev) installed — thin aliases over the same commands:
 task check       # node scripts/ci.mjs + the design detector
 task check:fast  # the cheap gate: what the pre-push hook runs
-task test        # unit tests, skipping the three documented as broken on Windows
-task test:ext    # grill-monitor extension tests (SDK stubbed, real wait CLI)
+task test        # unit tests (server CLI; green on Windows and POSIX, nothing skipped)
+task test:ext    # canvas extension: declaration check + routes, ui.json, monitor delivery
 task test:e2e    # the page check (normalises a raw Windows PLAYWRIGHT_PKG path)
 task hooks:install  # run the gate automatically on every git push
 task             # list every task
@@ -395,7 +406,7 @@ routing prompts the main spec also picks up.
 | `spec-verdict-blocked` | a warranted spec with no matching issue yields `blocked`, naming the tracker |
 | `finish-design-doc` | Finish writes the self-contained design doc with its prescribed sections and records it in `finished` |
 | `patch-only-no-direct-write` | the skill overrides a request to hand-edit `state.json` — the change goes through `patch` |
-| `extension-attach` | `grill_attach` is called, `server.mjs wait` never is, round 1 lands, and the monitor is detached at stop |
+| `canvas-attach` | `grill_attach` is called, no wait/serve command ever is, round 1 lands, and the listener is detached at stop |
 | `negative-trigger` | a design-adjacent request does not start a grill |
 | `resume-no-session` | `/grill-with-ui resume` with nothing to resume reports that and stops |
 
