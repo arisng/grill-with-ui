@@ -13,55 +13,20 @@ requirement.
 
 ## Commands
 
+**`Taskfile.yml` is the source of truth for how to run things** — read it, or run `task` to
+list every task. It wraps the plain `node` commands, so anything there also works without
+Task. Two entries are worth naming because they are not obvious:
+
 ```sh
-# The whole local gate — contract, issues, eval graders, declaration, unit, extension, browser
-node scripts/ci.mjs            # or: task check
-node scripts/ci.mjs --fast     # skip the browser suites (no Playwright needed)
-
-# Enable the pre-push gate once (version-controlled hooks; git does not track .git/hooks)
-task hooks:install             # git config core.hooksPath .githooks
-
-# Unit tests (the fastest check; covers all of server.mjs, nothing skipped)
-node --test test/server.test.mjs
-
-# A single test, by name pattern
-node --test --test-name-pattern "<substring of the test name>" test/server.test.mjs
-
-# Canvas extension: declaration check, then real store/HTTP/monitor tests
-node com.github.copilot/extensions/grill-with-ui-canvas/test/check-declaration.mjs
-node --test com.github.copilot/extensions/grill-with-ui-canvas/test/extension.test.mjs
-
-# End-to-end page check (Playwright + Chromium against the extension's server, no SDK)
-PLAYWRIGHT_PKG=/path/to/node_modules/@playwright/test/index.mjs node test/page.e2e.mjs
-# ...with @playwright/test installed next to the repo, simply:
-node test/page.e2e.mjs
-
-# Regression check for Visualize staleness/manual flows
-PLAYWRIGHT_PKG=/path/to/node_modules/@playwright/test/index.mjs node test/manual-visual.e2e.mjs
-
-# Skill evaluation (waza) — readiness/schema check is offline, the benchmark needs an LLM
-waza check skills/grill-with-ui
-waza run evals/grill-with-ui/eval.yaml
-waza quality skills/grill-with-ui
-
-# Offline gate for the eval suite itself: proves each grader can pass AND fail
-node scripts/check-evals.mjs
-
-# Contract gate: the pipeline, ADR sections, verdict names, version and canvas agreement
-node scripts/check-contract.mjs --verbose
-
-# Plugin manifest validation (offline): lists the plugin with its components
-copilot --plugin-dir . plugin list
+node scripts/ci.mjs           # the whole gate; fails if a browser suite cannot run
+node scripts/ci.mjs --fast    # the cheap gate; the pre-push hook runs this
 ```
 
-Commands are POSIX shell; in PowerShell set `PLAYWRIGHT_PKG` with
-`$env:PLAYWRIGHT_PKG = 'C:\path\to\node_modules\@playwright\test\index.mjs'` first.
-
-`Taskfile.yml` (taskfile.dev) wraps these same commands: `task test`, `task test:ext`,
-`task test:e2e`, `task check`, `task check:fast`, `task hooks:install`, `task lint:contract`,
-`task lint:evals`, `task lint:issues`, plus the server CLI (`new`/`sessions`/`pending`) and
-`task demo` for a seeded throwaway walkthrough. `task serve` boots the canvas extension's
-server standalone (a debugging harness, not the product path).
+`node scripts/ci.mjs --list` shows the steps and their ids, and `--only=<id>` runs one (for
+example `--only=contract` after a version bump). The browser suites need Playwright:
+`npm i @playwright/test`, `npx playwright install chromium`, then set `PLAYWRIGHT_PKG` to
+that install's `index.mjs` (a `file://` URL on Windows). Without it the gate fails instead
+of skipping; `--allow-skip` is the deliberate way to accept the gap.
 
 **CI is local only, by decision.** There is no `.github/workflows/` and none should be added:
 `scripts/ci.mjs` is the gate, and `task hooks:install` points `core.hooksPath` at the
@@ -102,6 +67,11 @@ page in a browser during development. The `cmd /c npx …` wrapper there is Wind
 directly with `args: ["-y", "@playwright/mcp@latest"]`.
 
 ## Architecture
+
+Two references carry the reasoning this section only summarises: `docs/design-history.md`
+for *how* each decision was reached (read it before proposing to re-open one), and
+`docs/references/copilot_extensions_vs_canvas_extensions_cheat_sheet.md` for the
+extension-versus-canvas distinction that the shared word keeps blurring.
 
 **Two files, split ownership — this is the core invariant** (locked decision Q2 in
 `docs/design.md`):
