@@ -106,12 +106,13 @@ tasks:
       - node scripts/ci.mjs --fast
 
   hooks:install:
-    desc: Enable the version-controlled pre-push gate (.githooks/)
-    summary: Points core.hooksPath at .githooks so every `git push` runs the local gate
-      first. Undo with `task hooks:uninstall`. Bypass a single push with --no-verify.
+    desc: Enable the version-controlled hooks (.githooks/)
+    summary: Points core.hooksPath at .githooks so `git commit` refuses a placeholder
+      identity and every `git push` runs the local gate first. Undo with
+      `task hooks:uninstall`. Bypass one commit or push with --no-verify.
     cmds:
       - git config core.hooksPath .githooks
-      - 'echo "core.hooksPath -> .githooks (pre-push gate active)"'
+      - 'echo "core.hooksPath -> .githooks (pre-commit identity + pre-push gate active)"'
 
   hooks:uninstall:
     desc: Stop running the pre-push gate

@@ -348,7 +348,7 @@ task check:fast  # the cheap gate: what the pre-push hook runs
 task test        # unit tests (server CLI; green on Windows and POSIX, nothing skipped)
 task test:ext    # canvas extension: routes, ui.json, monitor delivery
 task test:e2e    # the page check (normalises a raw Windows PLAYWRIGHT_PKG path)
-task hooks:install  # run the gate automatically on every git push
+task hooks:install  # commit + push gates: identity check on commit, local gate on push
 task             # list every task
 ```
 
