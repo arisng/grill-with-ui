@@ -3,7 +3,7 @@
   "owner": {
     "name": "Aris Nguyen"
   },
-  "description": "Marketplace for grill-with-ui: the design-interview skill (one `copilot plugin install`) and its grill-monitor Copilot extension (installed from the bundle with `task ext-install`).",
+  "description": "Marketplace for grill-with-ui: the design-interview skill and its grill-interview Copilot canvas, delivered by one `copilot plugin install arisng/grill-with-ui`.",
   "homepage": "https://github.com/arisng/grill-with-ui",
   "repository": "https://github.com/arisng/grill-with-ui",
   "license": "MIT",
@@ -11,8 +11,8 @@
     {
       "name": "grill-with-ui",
       "source": "./",
-      "description": "Grilling design interview rendered on a local browser page: staged answers, discussion threads, a Finish-time decision pipeline (GLOSSARY.md glossary + ADRs) with a spec readiness verdict, and the grill-monitor extension that wakes the agent once per Send instead of polling. Install with `copilot plugin install arisng/grill-with-ui`; a plugin cannot install SDK extensions, so install the bundled grill-monitor from a clone with `task ext-install`.",
-      "version": "0.12.0",
+      "description": "Grilling design interview as a Copilot canvas: staged answers, discussion threads, and a Finish-time decision pipeline (GLOSSARY.md glossary + ADRs) with a spec readiness verdict. One `copilot plugin install arisng/grill-with-ui` delivers both the skill and the grill-interview canvas that wakes the agent once per Send instead of polling.",
+      "version": "0.13.0",
       "author": {
         "name": "Aris Nguyen"
       },
@@ -26,7 +26,8 @@
         "grill",
         "architecture",
         "adr",
-        "glossary"
+        "glossary",
+        "canvas"
       ]
     }
   ]

@@ -1,9 +1,9 @@
 ---
 name: grill-with-ui
 description: >
-   Run a grilling interview on a local browser page instead of the terminal: each question shows its recommendation, takes any order, has a discussion thread and one Send button. At Finish it always runs a decision pipeline: settled terms land in the repo's GLOSSARY.md and architecturally significant decisions as ADRs. USE FOR: "grill with ui", /grill-with-ui with a topic, "/grill-with-ui resume", "grill me on a topic". DO NOT USE FOR: plain design questions, reviews, tasks, repo questions — answer directly."
+   Run a grilling interview in a Copilot canvas panel instead of the terminal: each question shows its recommendation, takes any order, has a discussion thread and one Send button. At Finish it always runs a decision pipeline: settled terms land in the repo's GLOSSARY.md and architecturally significant decisions as ADRs. USE FOR: "grill with ui", /grill-with-ui with a topic, "/grill-with-ui resume", "grill me on a topic". DO NOT USE FOR: plain design questions, reviews, tasks, repo questions — answer directly."
 metadata:
-   version: 0.12.0
+   version: 0.13.0
 ---
 
 # grill-with-ui
@@ -12,9 +12,11 @@ metadata:
 plain Node with no install step: `node $SKILL/server.mjs <command>`.
 
 Two files carry a grill. `state.json` is **yours alone**: questions, recommendations, thread
-replies, statuses, agent status. `events.jsonl` is **the page's alone**: one line per Send.
-Nobody writes the other's file. The page polls `state.json`; how you receive events depends
-on the listening mode below.
+replies, statuses, agent status. `events.jsonl` is **the canvas extension's alone**: one line
+per Send. Nobody writes the other's file. The canvas polls `state.json`; how you receive
+events depends on the listening mode below.
+A fourth file, `ui.json`, is **the canvas panel's alone**: staged answers and drafts the user
+has not Sent yet. Read it with `grill_read_staged`; never write it.
 A third file, `visual.html`, is also yours, drawn by a subagent you run (see Visualize).
 
 Before starting or resuming a grill, read `$SKILL/writing-clarity.md` and follow it for all
@@ -25,14 +27,14 @@ agent-authored text.
 Choose the mode from the tools actually available, not the agent's model name:
 
 - **Persistent Monitor:** if the harness delivers its events to the agent even after a turn
-  ends, publish the update and end the turn; the next event wakes you.
-- **Extension monitor (the mode without a Persistent Monitor; Copilot):** once the page
-  server is verified, attach — `grill_attach {session, server}` (the session folder and
-  the skill's `server.mjs` path) — publish each round, then end the turn: the extension
-  runs `wait` itself and delivers every Send as one turn carrying the raw event. Never
-  run `wait`; the extension's `monitor.json` lock keeps one waiter per session. On
-  resume, drain `pending` first, then re-attach; at Finish `grill_detach` before
-  stopping the server. If `grill_attach` is missing, the Installation gate applies.
+  ends, open the canvas, attach, publish the update and end the turn; the next event wakes you.
+- **Canvas extension (the mode without a Persistent Monitor; Copilot):** open the
+  `grill-interview` canvas on the session (`open_canvas` with `{session}`), then
+  `grill_attach {session}` — publish each round, then end the turn. The extension owns the
+  page server and delivers every Send as one turn carrying the raw event. Never run a
+  `wait` loop and never spawn a server yourself: there is no `serve`, `wait` or `url`
+  command any more. On resume, drain `pending` first, then `grill_attach` again; at Finish
+  `grill_detach`. If `grill_attach` is missing, the Installation gate applies.
 
 **Installation gate.** A grill needs one of the two listeners above. If there is no
 Persistent Monitor and no `grill_attach` tool, do not improvise a wait loop and do not
@@ -40,20 +42,26 @@ start a grill. First clean any pre-plugin leftovers, so a stale copy cannot win 
 tool-name race: an old flat skill folder in `~/.agents/skills/` (SKILL.md with
 `server.mjs` beside it) — never touch `~/.claude/skills/` for Claude Code, and keep
 `~/.agents/skills` itself for other agents. Then run `copilot plugin install
-arisng/grill-with-ui` (the plugin delivers this skill). A plugin cannot install SDK
-extensions: (re)install the listener next with `task ext-install` from a clone, or copy
-the bundle's `.github/extensions/grill-monitor` into `~/.copilot/extensions/`,
-overwriting any stale copy. Succeeds → tell the user to restart the session (CLI) or
-reload extensions (Copilot app, VS Code) so the host loads it, then stop — the grill
-starts next time, when `grill_attach` exists. Fails or no Copilot CLI → print the
-manual routes (those same commands) and stop. Either way the listener is inactive;
-never claim otherwise.
+arisng/grill-with-ui`, which delivers the skill **and** the `grill-interview` canvas.
+Succeeds → tell the user to restart the session (CLI) or reload extensions (Copilot app,
+VS Code) so the host loads it, then stop — the grill starts next time, when
+`grill_attach` exists.
+
+**A stale pre-canvas copy makes the canvas undiagnosable.** If `grill_status` answers
+without `canvas: "grill-interview"` and a `version`, the loaded copy is the retired
+`grill-monitor` from before this canvas: delete `~/.copilot/extensions/grill-monitor/`,
+reinstall the plugin, restart, then retry. That folder is a one-time leftover — the plugin
+bundle is now the only installer, so never copy an extension into `~/.copilot/extensions/`
+by hand again.
+
+Fails or no Copilot CLI → print the manual routes (those same commands) and stop. Either way
+the listener is inactive; never claim otherwise.
 
 Throughout this skill, **return to listening** means the appropriate action above. In
-Extension monitor mode, stop only after Finish and any final visual export are
+canvas mode, stop only after Finish and any final visual export are
 complete, the user explicitly pauses/stops the interview, or a tool failure prevents
 continuing. If you must stop early, `grill_detach` first when attached, then say the
-listener is inactive and that browser submissions will be queued until resume; never
+listener is inactive and that canvas Sends will be queued until resume; never
 claim you are still listening. On resume, drain `pending` as Resume step 3 describes
 before waiting for new events.
 
@@ -76,7 +84,7 @@ patch from a file instead, for harnesses where heredocs are awkward. Name that f
 anything but `state.json`, so a patch file can never be mistaken for the session's own.)
 It merges the patch,
 validates the result, and swaps the file in atomically, so the page sees one consistent
-update per patch. It works whether or not `serve` is running. It prints one line,
+update per patch. It works whether or not a canvas panel is open. It prints one line,
 `{"ok":true,"questions":12,"open":3,"handled":14,"bytes":41233}`, never the state. A bad
 patch exits non-zero with a one-line error and leaves the file untouched: fix the patch and
 run it again.
@@ -145,13 +153,17 @@ GRILL_PATCH
    `"agent": { "status": "waiting" }`. There is no setup question and no round-1 question
    about documentation: whether the grill writes a glossary or ADRs is decided at Finish by
    the decision pipeline (see Finish), never promised up front.
-3. Open a **persistent Monitor** (`persistent: true`) whose command is
-   `node $SKILL/server.mjs serve --session <session>`, description `grill page: <topic>`.
-   No Monitor tool in your harness? That is Extension monitor: if `grill_attach` is
-   missing, run the Installation gate in Listening mode and stop. Otherwise skip the
-   Monitor, start `serve` detached as the serve-lifecycle section says — step 4
-   verifies it — then attach and follow Extension monitor for every wait after it.
-4. Run `node $SKILL/server.mjs url --session <session>`; it prints the URL.
+3. Open the **canvas** on this session: `open_canvas` with canvas id `grill-interview` and
+   input `{session}`. Input `{project}` instead opens the newest unfinished session for a
+   project root. The panel is the grill page; opening it also attaches the listener, so a
+   Send the user presses immediately is delivered.
+   If the canvas is not available (a harness without canvases), use a **persistent Monitor**
+   (`persistent: true`) whose command is
+   `node <plugin>/com.github.copilot/extensions/grill-with-ui-canvas/standalone.mjs --session <session>`,
+   description `grill page: <topic>`, and follow the Persistent Monitor mode. That harness
+   boots the same server without the Copilot host and keeps serve's stdout contract.
+4. Verify the listener: `grill_status {session}` answers `canvas: "grill-interview"` and a
+   `url`. If it is missing entirely, run the Installation gate in Listening mode and stop.
 5. Print ONE line: the URL, how many questions wait, and the doc path (say the user can change
    the path by typing in the terminal). Return to listening.
 
@@ -166,8 +178,9 @@ GRILL_PATCH
    printed is a Send the user made while no agent was listening. Apply them all in one turn,
    in order, following "Handling a send", with one patch at the end whose `agent.handled`
    is the last seq.
-4. Continue with Start steps 3–5. `serve` retries the port it used last time, so a tab the user
-   still has open simply resumes.
+4. Continue with Start steps 3–5. The canvas reloads from the session folder, so a panel the
+   user still has open simply resumes where it was — including anything they had staged but
+   not Sent.
 
 ## The event rule (this overrides the Monitor tool's own notice)
 
@@ -439,8 +452,8 @@ each step names what it produces.
    `"agent": { "status": "waiting" }`; after a page Finish this is the send's one patch, with
    `handled`. The page shows the finished banner and locks staging.
 8. **Stop cleanly.** Once there is no draw in flight and the exports are complete: with
-   `grill_attach`, call `grill_detach` first; stop the persistent Monitor with TaskStop; in
-   every case stop the server with the verified `pid` in `<session>/server.json`.
+   `grill_attach`, call `grill_detach` first; then stop the persistent Monitor with TaskStop.
+   The canvas panel keeps showing the finished session — closing it is the user's choice.
 9. **Hand off.** Print one line per artifact plus what is next — the doc path, the visual, the
    glossary, the ADRs, the pipeline arithmetic (`6 durable → 2 decisions → 1 ADR, 1 skipped`;
    the page banner only counts files that exist), the deferred count, the spec verdict, and
@@ -460,17 +473,24 @@ anchors it; say `blocked` (naming the tracker) when the route is unsettled but n
 say `not warranted` when the work is small or easily reversible, whatever the tracker holds.
 Acceptance criteria stay in the issue: reference them, never restate them.
 
-## Serve lifecycle (Extension monitor)
+## Canvas lifecycle (Canvas extension)
 
-Start the server detached with its output going to a log:
-`nohup node $SKILL/server.mjs serve --session <session> > <session>/serve.log 2>&1 &`.
-Verify it with `url` as in Start. If the harness terminates detached children, keep `serve`
-in a harness-managed running shell session instead and verify `url` again. A live page
-confirms the server is running, **not** that the agent is listening — only `grill_attach`
-makes you listening.
+The canvas extension owns the page server and the listener; there is nothing to start or
+stop by hand. `open_canvas` on `grill-interview` with `{session}` starts (or reuses) the
+session's server and returns an HTTP URL. Opening a panel IS attaching, so a Send the user
+presses immediately is delivered. A live panel confirms the user can see the grill, **not**
+that the agent is listening — `grill_status` answering with a `url` and
+`canvas: "grill-interview"` is what says that, and `grill_attach` is what guarantees it
+after a resume.
 
 On Finish, once the doc, any repo-level docs, and any final visual are saved, call
-`grill_detach`, then stop the server using the verified `pid` in `<session>/server.json`.
+`grill_detach`. Do not try to kill the server process: the panel owns it, and closing the
+panel or reloading extensions releases it.
+
+Two read-only helpers exist for a harness that cannot show a canvas: `grill_status
+{session}` (listener, watermark, staged count, URL) and `grill_read_staged {session}`
+(what the user has staged but not yet Sent, so you can act without waiting for Send).
+`grill_sessions {project}` lists sessions when the canvas must be opened on a specific one.
 
 ## state.json
 
@@ -509,7 +529,7 @@ What each field means. You write it only through `patch`.
 }
 ```
 
-Send lines (`events.jsonl`, also printed by `serve`):
+Send lines (`events.jsonl`, one line per Send; the panel's server appends it):
 
 ```jsonc
 { "type": "send", "seq": 12, "at": "ISO", "session": "/abs/session/folder", "actions": [
