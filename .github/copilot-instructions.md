@@ -1,34 +1,37 @@
 # Copilot instructions for grill-with-ui
 
 This repo is an [Agent Skill](https://agentskills.io): a grilling design interview rendered
-on a local browser page instead of the terminal. The installable skill lives in
-`skills/grill-with-ui/` — one dependency-free Node script (`server.mjs`), one HTML file
-(`page.html`), and `SKILL.md` (the prompt the host agent follows); root `plugin.json`
-bundles it with the Copilot extension in `.github/extensions/grill-monitor/` (whose
-`package.json` is metadata only) for `copilot plugin install arisng/grill-with-ui`, and
-`.github/plugin/marketplace.json` registers the repo as its own marketplace. No
-build step, no linter; Node 20+ is the only requirement.
+in a Copilot canvas panel instead of the terminal. The installable skill lives in
+`skills/grill-with-ui/` — one dependency-free Node script (`server.mjs`), the page
+(`page.html`), and `SKILL.md` (the prompt the host agent follows). The canvas that serves
+that page and wakes the agent lives in
+`com.github.copilot/extensions/grill-with-ui-canvas/` (Agent Plugins 1.0.0 §8 namespace
+layout, so the plugin loader finds it). Root `plugin.json` bundles both for
+`copilot plugin install arisng/grill-with-ui`, and `.github/plugin/marketplace.json`
+registers the repo as its own marketplace. No build step, no linter; Node 20+ is the only
+requirement.
 
 ## Commands
 
 ```sh
-# The whole local gate — contract, issues, eval graders, unit, extension, browser suites
+# The whole local gate — contract, issues, eval graders, declaration, unit, extension, browser
 node scripts/ci.mjs            # or: task check
 node scripts/ci.mjs --fast     # skip the browser suites (no Playwright needed)
 
 # Enable the pre-push gate once (version-controlled hooks; git does not track .git/hooks)
 task hooks:install             # git config core.hooksPath .githooks
 
-# Unit tests (the fastest check; covers all of server.mjs)
+# Unit tests (the fastest check; covers all of server.mjs, nothing skipped)
 node --test test/server.test.mjs
 
 # A single test, by name pattern
 node --test --test-name-pattern "<substring of the test name>" test/server.test.mjs
 
-# grill-monitor extension tests (run from .github/extensions/grill-monitor; SDK stubbed, real wait CLI)
-node --import ./test/register-sdk-stub.mjs --test test/extension.test.mjs
+# Canvas extension: declaration check, then real store/HTTP/monitor tests
+node com.github.copilot/extensions/grill-with-ui-canvas/test/check-declaration.mjs
+node --test com.github.copilot/extensions/grill-with-ui-canvas/test/extension.test.mjs
 
-# End-to-end page check (Playwright + Chromium against a real serve on a throwaway session)
+# End-to-end page check (Playwright + Chromium against the extension's server, no SDK)
 PLAYWRIGHT_PKG=/path/to/node_modules/@playwright/test/index.mjs node test/page.e2e.mjs
 # ...with @playwright/test installed next to the repo, simply:
 node test/page.e2e.mjs
@@ -44,7 +47,7 @@ waza quality skills/grill-with-ui
 # Offline gate for the eval suite itself: proves each grader can pass AND fail
 node scripts/check-evals.mjs
 
-# Contract gate: the pipeline, ADR sections, verdict names and version still agree
+# Contract gate: the pipeline, ADR sections, verdict names, version and canvas agreement
 node scripts/check-contract.mjs --verbose
 
 # Plugin manifest validation (offline): lists the plugin with its components
@@ -56,9 +59,9 @@ Commands are POSIX shell; in PowerShell set `PLAYWRIGHT_PKG` with
 
 `Taskfile.yml` (taskfile.dev) wraps these same commands: `task test`, `task test:ext`,
 `task test:e2e`, `task check`, `task check:fast`, `task hooks:install`, `task lint:contract`,
-`task lint:evals`, `task lint:issues`, `task ext-install` (copies the extension to
-`~/.copilot/extensions/`), plus the server CLI (`new`/`sessions`/`serve`/`pending`) and
-`task demo` for a seeded throwaway walkthrough. `task test` already skips the three
+`task lint:evals`, `task lint:issues`, plus the server CLI (`new`/`sessions`/`pending`) and
+`task demo` for a seeded throwaway walkthrough. `task serve` boots the canvas extension's
+server standalone (a debugging harness, not the product path).
 
 **CI is local only, by decision.** There is no `.github/workflows/` and none should be added:
 `scripts/ci.mjs` is the gate, and `task hooks:install` points `core.hooksPath` at the
@@ -73,25 +76,22 @@ source — both manifests are read by different consumers, so a one-sided bump s
 entry that advertises a version the payload is not),
 `scripts/check-evals.mjs` (every waza grader passes a good fixture **and** fails a bad one, so
 no check is a no-op) and `scripts/check-issues.mjs` (the issue store and its tree are in sync,
-portable — it replaces the issue-tracking skill's `pwsh` + `~/.agents` scripts). `task test` already skips the three
-Windows-broken tests below, and `task test:e2e` normalises a raw Windows `PLAYWRIGHT_PKG`
-path to a file URL.
+portable — it replaces the issue-tracking skill's `pwsh` + `~/.agents` scripts). `task test`
+now runs unfiltered, and `task test:e2e` normalises a raw Windows `PLAYWRIGHT_PKG` path to a
+file URL.
 
-Windows note (verified on this machine): the unit suite has three pre-existing failures —
-`new: outside git the key comes from the cwd` asserts a POSIX-only path expectation, and the
-two `serve:` tests (`ready line…` and `reuses the last port…`) never see their ready line, so
-they hang under the default `--test-timeout=0` and time out under a finite one (pass e.g.
-`--test-timeout=30000` to surface them as failures instead). `task test` skips exactly these
-three; `task test:all` runs the full suite unfiltered. The server CLI itself works on
-Windows — `new`/`serve`/`url` plus a full send→restart cycle were exercised manually — so
-when diagnosing, run targeted tests with `--test-name-pattern` rather than trusting a full
-suite run.
+Windows note: the unit suite is green on this machine with no skips. The three tests that
+used to be skipped are gone — the POSIX-only path assertion was a real bug (fixed to use the
+server's own key normalisation), and the two `serve:` tests retired with `serve`. Do not
+reintroduce a skip list: `scripts/check-contract.mjs` fails if `UNIT_SKIP` or
+`--test-skip-pattern` comes back.
 
 Server CLI (used by tests and by the skill at runtime): see the comment block at the top of
 `skills/grill-with-ui/server.mjs` or the "Server commands" section of the README — `new`,
-`serve`, `sessions`, `pending`, `wait`, `url`, `patch`. `GRILL_HOME` overrides
+`sessions`, `pending`, `glossary`, `adr`, `patch`. `GRILL_HOME` overrides
 `~/.grill-with-ui` (tests set it to a temp dir; never touch the real one when
-experimenting).
+experimenting). The page server and the Send monitor are **not** commands any more; they
+live in the canvas extension.
 
 Re-record the demo GIF with `node design/record-demo.mjs` (needs Playwright and `ffmpeg`).
 
@@ -110,26 +110,39 @@ directly with `args: ["-y", "@playwright/mcp@latest"]`.
   never by a file-write/edit tool. The patch merges only what changed; a whole-file rewrite
   would put ~60 KB of grown state into the agent's context on every Send. `patch` validates,
   stamps omitted timestamps, and swaps the file atomically.
-- `events.jsonl` is appended **only by the server** (one line per Send), and the same line
-  is printed to stdout — that stdout line is what wakes the host agent. The page appends
-  nothing else; the agent never writes it.
+- `events.jsonl` is appended **only by the canvas extension's server** (one line per Send),
+  and that same line is handed straight to the agent — it is both the durable record and the
+  wake. The page appends nothing else; the agent never writes it.
+- `ui.json` is written **only by the canvas extension's server**, on the page's behalf
+  (staged answers, drafts, view mode). The agent reads it through `grill_read_staged` and
+  never writes it.
 
 Nobody writes the other's file, so there are no locks. Session state lives outside the repo
 under `GRILL_HOME` (default `~/.grill-with-ui/sessions/<project-key>/<timestamp>/`), keyed
 by the git common root so worktrees share sessions — nothing to gitignore.
 
-`server.mjs` is both the HTTP server and the CLI. `serve` handles the page (poll of
-`state.json`, `POST /send`, `/visual`, `/glossary`), appends the event, and acts as the
-Monitor command. Without a persistent Monitor, SKILL.md runs **Extension monitor**: the
-grill-monitor extension keeps `node server.mjs wait --session DIR --after <handled>`
-alive itself (exit 0 = a Send) and delivers each one to the chat with one `session.send`
-— zero polling turns. A running server does not wake a finished agent turn; never treat
-"page is up" as "agent is listening". If `grill_attach` is missing, SKILL.md v0.9.1 stops
-at an installation gate — cleaning stale pre-plugin copies first, then running
-`copilot plugin install arisng/grill-with-ui` — instead of improvising the old wait loop.
+`server.mjs` is now only the CLI plus the `state.json` merge/validate authority — there is
+no `serve`, `wait` or `url` any more. The `grill-interview` canvas extension
+(`com.github.copilot/extensions/grill-with-ui-canvas/`) owns the page server and the
+listener in one process: `open()` starts the session's loopback server and returns its URL,
+`monitor.mjs` delivers each Send with one `session.send` (serialized: the next Send waits
+for `agent.handled`), and there is no child `wait` process, no `server.json` port memory and
+no `monitor.json` lock. A running server does not wake a finished agent turn; never treat
+"panel is up" as "agent is listening" — `grill_status` answering with a `url` and
+`canvas: "grill-interview"` is what says that. If `grill_attach` is missing, SKILL.md stops
+at an installation gate — cleaning a stale `~/.copilot/extensions/grill-monitor/` first,
+then running `copilot plugin install arisng/grill-with-ui` (which now delivers the canvas
+too, so nothing is copied by hand).
 
-`page.html` is a single self-contained file (inline CSS/JS, no framework, no network) that
-polls `state.json`; staged answers live in the browser until Send and must survive reload.
+The page is `com.github.copilot/extensions/grill-with-ui-canvas/ui/page.html` (a copy of
+`skills/grill-with-ui/page.html` was the source; the extension's copy is the shipped one and
+the browser tests drive it). It is self-contained (inline CSS/JS, no framework, no network)
+and polls `state.json`; **staged answers live in the session's `ui.json` via `/ui`, never in
+`localStorage`** — a canvas gets a fresh ephemeral port on every start, so an origin-keyed
+store would silently drop them. The page imports an old tab's `localStorage` value once, on
+first contact, so an in-flight interview from before this change keeps its staged work.
+The theme and sound-mute choices stay in `localStorage` deliberately: they are per-user
+preferences, not per-session state.
 
 That file carries three responsive tiers: ≥1400px keeps the desktop three columns, 740–1399px
 is two panes (260px rail + card) with the discussion in a right drawer, and ≤739px gives the
@@ -247,7 +260,7 @@ independent of what the pipeline wrote.
   [waza](https://github.com/microsoft/waza) suite — one task per contract in `SKILL.md`
   (start, patch-only ownership, terminal answers, the decision pipeline, the spec readiness
   verdicts, Finish artefacts,
-  the extension-attach monitor contract, routing) plus `trigger_tests.yaml`. `waza check skills/grill-with-ui` validates the spec offline; `waza run`
+  the canvas-attach monitor contract, routing) plus `trigger_tests.yaml`. `waza check skills/grill-with-ui` validates the spec offline; `waza run`
   drives a real agent and needs a model whose id matches `config.model`. Change a rule in
   `SKILL.md` and the matching task changes with it — the suite is the regression net for
   the prompt, next to the unit tests for the server.
