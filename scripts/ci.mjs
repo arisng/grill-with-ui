@@ -25,23 +25,12 @@ const STEPS = [
   { name: "issue store", run: ["node", "scripts/check-issues.mjs"] },
   { name: "eval graders (offline)", run: ["node", "scripts/check-evals.mjs"] },
   { name: "taste (sound cues)", run: ["node", "taste.mjs", "--check"] },
-  { name: "unit tests", run: ["node", "--test", ...skipArgs(), "--test-force-exit", "--test-timeout=10000", "test/server.test.mjs"] },
-  { name: "extension tests", run: ["node", "--import", "./test/register-sdk-stub.mjs", "--test", "test/extension.test.mjs"], cwd: ".github/extensions/grill-monitor" },
+  { name: "unit tests", run: ["node", "--test", "--test-force-exit", "--test-timeout=10000", "test/server.test.mjs"] },
+  { name: "canvas extension tests", run: ["node", "--test", "--test-force-exit", "com.github.copilot/extensions/grill-with-ui-canvas/test/extension.test.mjs"] },
   { name: "page e2e", run: ["node", "test/page.e2e.mjs"], needs: "playwright" },
   { name: "page sound e2e", run: ["node", "test/page-sound.e2e.mjs"], needs: "playwright" },
   { name: "manual visual e2e", run: ["node", "test/manual-visual.e2e.mjs"], needs: "playwright" },
 ];
-
-// The same skip list Taskfile.yml uses. Kept here as data so the two cannot drift: the
-// contract check asserts this array and the Taskfile's var name the same three tests.
-function skipArgs() {
-  const skip = [
-    "outside\\s+git\\s+the\\s+key\\s+comes\\s+from\\s+the\\s+cwd",
-    "ready\\s+line\\s+\\+\\s+server\\.json",
-    "reuses\\s+the\\s+last\\s+port\\s+from\\s+server\\.json",
-  ];
-  return ["--test-skip-pattern", skip.join("|")];
-}
 
 if (argv.includes("--list")) {
   for (const s of STEPS) console.log(`${s.needs ? `[${s.needs}] ` : ""}${s.name}`);

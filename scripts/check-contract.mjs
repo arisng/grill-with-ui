@@ -164,36 +164,57 @@ check(/pipeline/i.test(readme), "README.md: does not mention the decision pipeli
 check(/spec/i.test(readme) && /verdict|readiness/i.test(readme), "README.md: does not describe the spec readiness verdict");
 check(/q-domain/.test(design), "docs/design.md: the superseded opt-in entry was deleted instead of annotated");
 
-// ---- 8. The unit-test skip list is a fixed contract, not a growing filter ----
-// `task test` must mean the same thing everywhere, and a real failure must not be silenced
-// by appending a pattern. The same three tests are named in Taskfile.yml and scripts/ci.mjs;
-// both are asserted to name exactly these three.
-const SKIPPED = [
-  "outside git the key comes from the cwd",
-  "ready line + server.json",
-  "reuses the last port from server.json",
-];
-// Both files hold regex source with escaped quantifiers (`\\s+`, `\\+`, `\\.`), so undo the
-// escaping before comparing plain phrases. Order matters: the `\s+` runs first, then `\.`,
-// then a bare escaped `+`.
-const plain = (t) => t
-  .replace(/\\+s\s*\+?/g, " ")
-  .replace(/\\+\./g, ".")
-  .replace(/\\+\+/g, "+");
-const taskfile = plain(read("Taskfile.yml") || "");
-const ci = plain(read("scripts/ci.mjs") || "");
-for (const phrase of SKIPPED) {
-  check(taskfile.includes(phrase), `Taskfile.yml: UNIT_SKIP does not name "${phrase}"`);
-  check(ci.includes(phrase), `scripts/ci.mjs: the skip list does not name "${phrase}"`);
+// ---- 8. The retired serve path stays retired, and the canvas owns it ----
+// `serve`/`wait`/`url` moved into the canvas extension. If they come back in
+// server.mjs, two servers can own one session again — the split this change removed.
+// The Taskfile lost its UNIT_SKIP list with them: the unit suite is green unfiltered,
+// so a skip list reappearing is a silenced failure, not a convenience.
+const taskfile = read("Taskfile.yml") || "";
+const ci = read("scripts/ci.mjs") || "";
+// Forbid the retired CODE, not the word: a `serve:` task is fine when it runs the
+// extension's harness, but `server.mjs serve` must never come back.
+check(!/server\.mjs["']?,?\s*["']?serve\b/.test(taskfile), "Taskfile.yml: runs `server.mjs serve`, which no longer exists");
+check(!/--test-skip-pattern/.test(taskfile), "Taskfile.yml: a test skip pattern is back — the unit suite must stay unfiltered");
+// A skip VARIABLE (not the word in prose) would be the filter returning.
+check(!/^\s+UNIT_SKIP:/m.test(taskfile), "Taskfile.yml: the UNIT_SKIP variable is back — the unit suite must stay unfiltered");
+check(!/--test-skip-pattern/.test(ci), "scripts/ci.mjs: a test skip pattern is back — the unit suite must stay unfiltered");
+for (const cmd of ["serve", "wait", "url"]) {
+  check(!new RegExp(`^\\s+${cmd}:\\s+cmd`, "m").test(server), `server.mjs: the retired \`${cmd}\` command is back`);
 }
-// A fourth skip entry means the filter grew without review. Count the alternations in the
-// Taskfile's pattern string specifically.
-const m2 = /UNIT_SKIP:\s*'--test-skip-pattern\s+"([^"]+)"/.exec(read("Taskfile.yml") || "");
-check(Boolean(m2), "Taskfile.yml: UNIT_SKIP pattern string not found");
-if (m2) {
-  const n = m2[1].split("|").length;
-  check(n === SKIPPED.length, `Taskfile.yml: UNIT_SKIP lists ${n} patterns, expected ${SKIPPED.length} (a new skip needs a documented reason and this contract updated)`);
-}
+// The canvas extension must exist and declare what the plugin ships.
+const CANVAS_DIR = "com.github.copilot/extensions/grill-with-ui-canvas";
+check(existsSync(join(root, CANVAS_DIR, "extension.mjs")), `${CANVAS_DIR}/extension.mjs: missing — the plugin ships the canvas from here`);
+// Eager start, not extension.json/dormant: this host's loader rejected an advertised
+// tool when extension.json declared it (activation failed with "did not register its
+// advertised contribution … with matching metadata"). The proven-working shape on this
+// machine — signals-dashboard and the old grill-monitor — is a bare extension.mjs that
+// starts eagerly and registers exactly what it declares. Do not add extension.json back
+// without re-proving a dormant start here.
+check(!existsSync(join(root, CANVAS_DIR, "extension.json")),
+  `${CANVAS_DIR}/extension.json: the canvas must start eagerly — an advertised tool that does not match its declaration withdraws the whole extension`);
+check(existsSync(join(root, CANVAS_DIR, "ui", "page.html")), `${CANVAS_DIR}/ui/page.html: missing — the page is served from the extension`);
+// The page must not go back to origin-keyed storage for staged answers: a canvas
+// panel is a new port (a new origin) on every start, which is exactly the bug.
+const extPage = read(`${CANVAS_DIR}/ui/page.html`) || "";
+check(!/localStorage\.setItem\(storeKey/.test(extPage),
+  `${CANVAS_DIR}/ui/page.html: staged answers are back in localStorage — they must live in the session's ui.json`);
+check(/\/ui/.test(extPage), `${CANVAS_DIR}/ui/page.html: does not read staged answers from /ui`);
+// One page, two copies: the skill's page.html is the source a skill-only install
+// (Claude Code) reads, and the extension's copy is what the canvas serves. A silent
+// drift means the two hosts render different products, so they must be identical bytes.
+const skillPage = read(`${SKILL}/page.html`) || "";
+check(skillPage.length > 0, `${SKILL}/page.html: missing — it is the page a skill-only install reads`);
+check(skillPage === extPage,
+  `${CANVAS_DIR}/ui/page.html differs from ${SKILL}/page.html — edit the skill copy, then copy it into the extension`);
+// The manifest's `extensions` must be an OBJECT of reverse-domain namespaces
+// (Agent Plugins 1.0.0 §8.1): a string there is reported and ignored.
+const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const extField = plugin.extensions;
+check(extField === undefined || isPlainObject(extField), "plugin.json: `extensions` must be an object of reverse-domain namespaces, not a string (§8.1)");
+check(extField === undefined || Object.keys(extField).every((k) => /^[a-z0-9]+(\.[a-z0-9-]+)+$/.test(k)),
+  "plugin.json: `extensions` keys must be reverse-domain namespaces such as com.github.copilot (§8.2)");
+// §5.1: exactly one manifest, at the plugin root.
+check(!existsSync(join(root, ".plugin", "plugin.json")), ".plugin/plugin.json: a second manifest is forbidden (§5.1) — the root plugin.json is the only one");
 
 if (findings.length) {
   for (const f of findings) console.error(`grill: ${f}`);

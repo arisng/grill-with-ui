@@ -17,15 +17,10 @@ vars:
   IMPECCABLE:
     sh: |-
       node -e "const fs=require('fs');const h=process.env.USERPROFILE||process.env.HOME||'';const c=[process.env.IMPECCABLE,h+'/.agents/skills/impeccable/scripts/impeccable.cmd',h+'/.agents/skills/impeccable/scripts/impeccable'].filter(Boolean);process.stdout.write(c.find(f=>{try{return fs.statSync(f).isFile()}catch(e){return false}})||'')"
-  # Three server tests are broken on Windows and documented as such: a POSIX-only path
-  # assertion, and two serve tests whose ready line never arrives under `node --test` here
-  # (both pass when run as standalone scripts — it is the runner, not the server). Skipped so
-  # `task test` means the same thing on every machine; `task test:all` runs the full suite
-  # unfiltered. This list is a contract: scripts/check-contract.mjs asserts it matches
-  # scripts/ci.mjs and that it stays exactly these three, so a real failure cannot be
-  # silenced by adding a fourth pattern.
-  UNIT_SKIP: '--test-skip-pattern "outside\s+git\s+the\s+key\s+comes\s+from\s+the\s+cwd|ready\s+line\s+\+\s+server\.json|reuses\s+the\s+last\s+port\s+from\s+server\.json"'
-  UNIT_FLAGS: --test-force-exit --test-timeout=10000
+  # The unit suite is green on every platform now that serve/wait/url moved into the
+  # canvas extension, so there is no skip list. This is a contract: scripts/check-contract.mjs
+  # asserts UNIT_SKIP stays gone, because a skip list is how a real failure gets silenced.
+  UNIT_FLAGS: --test-force-exit --test-timeout=20000
 
 tasks:
   default:
@@ -34,35 +29,24 @@ tasks:
       - task --list
 
   test:
-    desc: Server unit tests, green on Windows (the three documented-broken tests are skipped)
+    desc: Server unit tests, green on Windows and POSIX (no skips)
     summary: node --test over test/server.test.mjs. --test-force-exit keeps open handles from
-      hanging the run; --test-timeout turns the serve tests that stall on Windows into fast
-      failures. Excludes only the three tests .github/copilot-instructions.md documents as
-      broken on Windows — nothing else is filtered.
+      hanging the run; --test-timeout bounds a hung child. Nothing is filtered: serve/wait/url
+      moved into the canvas extension, which removed the three tests that used to be skipped.
     cmds:
-      - node --test {{.UNIT_SKIP}} {{.UNIT_FLAGS}} test/server.test.mjs
+      - node --test {{.UNIT_FLAGS}} test/server.test.mjs
 
   test:all:
-    desc: The full unit suite, unfiltered (the three Windows-broken tests will fail there)
+    desc: The full unit suite (now identical to `task test`)
     cmds:
       - node --test {{.UNIT_FLAGS}} test/server.test.mjs
 
   test:ext:
-    desc: grill-monitor extension tests (stubbed SDK, real server.mjs wait loop)
-    summary: node --test with the Copilot SDK redirected to test/stubs; exercises the
-      monitor loop end to end against a temp GRILL_HOME (wake, ack re-arm, lock,
-      detach, failure wake).
-    dir: .github/extensions/grill-monitor
+    desc: Canvas extension tests (real store, HTTP server and monitor against a temp GRILL_HOME)
+    summary: Drives the shipped modules directly — routes, the Origin check, ui.json
+      round-trip and corruption handling, and serialized Send delivery.
     cmds:
-      - node --import ./test/register-sdk-stub.mjs --test test/extension.test.mjs
-
-  ext-install:
-    desc: Install the grill-monitor extension for Copilot (personal scope)
-    summary: Copies .github/extensions/grill-monitor to ~/.copilot/extensions/ so every
-      session gets grill_attach / grill_detach / grill_status. Restart Copilot or reload
-      its extensions afterwards.
-    cmds:
-      - node -e "const fs=require('fs'),os=require('os'),path=require('path');const src=path.join(process.cwd(),'.github','extensions','grill-monitor');const dst=path.join(os.homedir(),'.copilot','extensions','grill-monitor');fs.rmSync(dst,{recursive:true,force:true});fs.cpSync(src,dst,{recursive:true});console.log('installed -> '+dst)"
+      - node --test --test-force-exit com.github.copilot/extensions/grill-with-ui-canvas/test/extension.test.mjs
 
   test:e2e:
     desc: Page end-to-end checks against a real serve (needs Playwright)
@@ -186,11 +170,11 @@ tasks:
       - node {{.SKILL_DIR}}/server.mjs sessions {{.ARGS}}
 
   serve:
-    desc: Serve a session so the page is live (newest one unless SESSION=DIR)
+    desc: Boot the canvas session server on its own (a harness, not the product path)
     summary: |-
-      Prints the URL on the first line; Ctrl+C stops it.
-      Pass SESSION=<dir> to pick a specific session — the same one `task sessions`
-      prints under the "session" key.
+      The interview normally runs in the grill-interview canvas. This starts the same
+      server without the Copilot host, for debugging or a browser you control. Prints
+      the URL on the first line; Ctrl+C stops it. Pass SESSION=<dir> to pick one.
     vars:
       SESSION:
         sh: |-
@@ -199,7 +183,7 @@ tasks:
       - sh: test -n "{{.SESSION}}"
         msg: 'No session found for this project. Run `task new TOPIC="..."` first, or `task demo` for a throwaway one.'
     cmds:
-      - node {{.SKILL_DIR}}/server.mjs serve --session "{{.SESSION}}"
+      - node com.github.copilot/extensions/grill-with-ui-canvas/standalone.mjs --session "{{.SESSION}}"
 
   pending:
     desc: Print every Send the agent has not handled yet (the resume replay)
@@ -244,7 +228,7 @@ tasks:
         }
         JSON
         echo "Demo session: $SESSION"
-        exec node {{.SKILL_DIR}}/server.mjs serve --session "$SESSION"
+        exec node com.github.copilot/extensions/grill-with-ui-canvas/standalone.mjs --session "$SESSION"
 
   clean:
     desc: Delete the demo's temp session home (stop a running demo first)
