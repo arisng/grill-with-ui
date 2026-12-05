@@ -17,13 +17,14 @@ choices that can move without a re-grill.
   one agent turn. _Avoid_: submit, reply.
 - **Staged action**: something done on the page (option picked, recommendation accepted,
   free-text answer, thread message, reopen, defer) that has not been sent yet. Lives in the
-  browser until Send; must survive a reload.
+  session's `ui.json` (page-owned) so it survives a reload, a restart, and a new port —
+  never in the browser's `localStorage`, which is keyed by origin and would lose it.
 - **Durable decision**: passes all three gates (hard to reverse, surprising without context,
   real trade-off). Goes under "Locked decisions" in the generated doc, and is a *hint* for the
   Finish ADR pipeline rather than a filter — Finish re-derives the candidates from the answers.
   _Avoid_: ADR.
 - **Session folder**: the per-grill directory under the user's home holding
-  `state.json`, `events.jsonl`, and the target doc path.
+  `state.json`, `events.jsonl`, `ui.json`, and the target doc path.
 
 ## Why
 
@@ -40,6 +41,10 @@ keeps one Claude session behind it so nothing is ever out of context.
    page; state is file-based. The terminal stays a parallel input channel. Rejected: a
    read-only side-panel render (no way to answer), an MCP app panel (Claude Code has none),
    a TUI (does not fix scrollback).
+   *Refined 2026-12-04: on Copilot that page is now hosted by the `grill-interview` **canvas
+   extension** instead of a separate browser tab — the same page, in a panel. The surface is
+   still an HTTP page with file state, which is why the locked decision stands; what changed
+   is who owns the server (see decision 3).*
 
 2. **Two files, split ownership** (Q2). `state.json` is written **only by the agent**
    (questions, recommendations, thread replies, statuses, agent status). `events.jsonl` is
@@ -52,6 +57,15 @@ keeps one Claude session behind it so nothing is ever out of context.
    same line to stdout, which is what wakes Claude. It lives exactly as long as the monitor:
    killed at session end or by Finish. Nothing to orphan. Verified 2026-09-06: a Monitor
    event wakes an idle session waiting on the user; a backgrounded shell exiting does not.
+   *Superseded on Copilot 2026-12-04: the canvas extension now owns the server and the
+   listener in one process. `serve`, `wait`, `url`, `server.json` and the `monitor.json` lock
+   are gone; the extension starts the server for a panel and delivers each Send directly with
+   `session.send`. The decision's substance — one process serves and watches, so nothing can
+   be orphaned and no lock is needed — is what the canvas keeps. On a harness with a
+   persistent Monitor tool (Claude Code), the original shape still applies.*
+   *The lesson that made this reversal safe: the browser's `localStorage` is keyed by
+   origin, and a canvas picks a new ephemeral port per start, so staged answers had to move
+   into the session (`ui.json`) — a per-origin store cannot hold per-session state.*
 
 4. **One Claude session; threads are labeled messages** (Q4). A thread reply arrives in the
    same session tagged with its question id. "Not losing context" is automatic because

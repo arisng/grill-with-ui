@@ -51,6 +51,10 @@ finished. He requested that visualization stop auto-regenerating each turn.
    that it needs network. Rejected: Mermaid loaded by the page from a CDN (network
    dependency in the page, two mechanisms); a bundled renderer (~2 MB carried by every
    adopter whether they draw diagrams or not).
+   *Unchanged by the canvas conversion (2026-12-04): the iframe is now inside the canvas
+   panel rather than a browser tab, still sandboxed with no same-origin access, still
+   fetched from `GET /visual` and still the only place an external URL is allowed — the
+   sandbox is why `POST /send` rejects `Origin: null`.*
 
 2. **Questions are the source of truth; the visual is derived** (Q8). Feedback on the
    visual is applied to the visual as asked. If it contradicts an answered question, the
