@@ -1,15 +1,16 @@
 # Source 3 — the installed copies
 
-The fork's code is not what runs. Two **installed copies** are, plus a listener:
+The fork's code is not what runs. Two **installed copies** are:
 
 | What | Where | Version marker | Refresh |
 |------|-------|----------------|---------|
-| The grill-with-ui plugin — the skill the agent loads | `~/.copilot/installed-plugins/grill-with-ui/grill-with-ui/` | `plugin.json` `version` | `copilot plugin marketplace update grill-with-ui && copilot plugin update grill-with-ui` |
+| The grill-with-ui plugin — the skill the agent loads, plus the `grill-interview` canvas | `~/.copilot/installed-plugins/grill-with-ui/grill-with-ui/` | `plugin.json` `version` | `copilot plugin marketplace update grill-with-ui && copilot plugin update grill-with-ui` |
 | This skill (fork-sync) | `~/.agents/skills/fork-sync/` | `SKILL.md` `metadata.version` | Re-copy `.github/skills/fork-sync/` over it |
-| The grill-monitor listener | `~/.copilot/extensions/grill-monitor/` | (files, not a version) | `task ext-install` from a clone |
 
-A plugin cannot install SDK extensions, so the listener is always a separate install —
-the README's upgrade section carries the full story. A fork change that is never
+The canvas extension is no longer a separate install: it ships in the plugin under
+`com.github.copilot/extensions/grill-with-ui-canvas/`, so the plugin update carries it.
+A `~/.copilot/extensions/grill-monitor/` folder is a retired leftover from before that
+change — the README's upgrade section says to delete it. A fork change that is never
 refreshed into these copies is a change nobody has.
 
 ## Why version equality is the freshness signal

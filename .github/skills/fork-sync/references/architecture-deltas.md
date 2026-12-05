@@ -29,7 +29,7 @@ A port that changes one of these rows is a contract change: run the
 
 | | Upstream | Fork |
 |---|----------|------|
-| Modes | Persistent Monitor, or **Wait mode**: the agent keeps its own turn alive in a foreground blocking `wait` loop ("a timeout means wait again, not end the interview") | Persistent Monitor, or **Extension monitor**: the grill-monitor extension runs `server.mjs wait --after <handled>` **outside the conversation** and delivers each Send as one `session.send` turn |
+| Modes | Persistent Monitor, or **Wait mode**: the agent keeps its own turn alive in a foreground blocking `wait` loop ("a timeout means wait again, not end the interview") | Persistent Monitor, or the **canvas extension**: `grill-interview` serves the page and delivers each Send as one `session.send` turn, in the same process |
 | Cost of idling | burns the agent's turn/context while waiting | zero — nothing runs in the chat while idle |
 | No monitor, no tool | improvise the wait loop | **Installation gate**: `copilot plugin install arisng/grill-with-ui`; improvising a wait loop is forbidden |
 | Serve support | `--detach` (serve.log), `listener.json` heartbeat written by `wait` | neither — deliberately absent |

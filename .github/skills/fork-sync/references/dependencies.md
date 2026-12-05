@@ -67,7 +67,7 @@ every skill path in the repo (`knownSkills`), and the relevance keywords.
 |------------|------------------|-----------------|
 | `plugin.json` (agent-plugins.org schema 1.0.0) | one-command install | `copilot plugin install arisng/grill-with-ui` validates it; version paired with the skill's `metadata.version` |
 | `.github/plugin/marketplace.json` | the repo as its own marketplace | `copilot --plugin-dir . plugin list` (offline validation) |
-| `.github/extensions/grill-monitor/` (v0.1.0, no runtime deps — the host provides the SDK) | wakes the agent once per Send | `task ext-install`; freshness = byte diff of the two folders |
+| `com.github.copilot/extensions/grill-with-ui-canvas/` (no runtime deps — the host provides the SDK) | serves the page and wakes the agent once per Send; ships inside the plugin | `copilot plugin update grill-with-ui`; freshness = the plugin's version, or a byte diff of the two folders while developing |
 | `.mcp.json` | Playwright MCP for development | floating `npx @playwright/mcp@latest` — re-check when the page workflow changes |
 
 ## D. Install targets (what actually runs)
@@ -76,10 +76,11 @@ every skill path in the repo (`knownSkills`), and the relevance keywords.
 |------|------------------|--------|
 | `~/.copilot/installed-plugins/grill-with-ui/` | `plugin.json` version vs repo | `copilot plugin marketplace update grill-with-ui && copilot plugin update grill-with-ui` |
 | `~/.agents/skills/fork-sync/` | `SKILL.md` `metadata.version` vs repo | re-copy `.github/skills/fork-sync/` |
-| `~/.copilot/extensions/grill-monitor/` | file diff vs `.github/extensions/grill-monitor/` | `task ext-install` |
 
-The first two are checked by the report's Install section every run; the
-listener needs `robocopy /L /MIR` or a re-run of `task ext-install`.
+The first two are checked by the report's Install section every run. The canvas
+extension needs nothing separate: it ships in the plugin and is discovered from the
+`com.github.copilot/` namespace. A `~/.copilot/extensions/grill-monitor/` folder is a
+retired one-time leftover — delete it, never refresh it (see the upgrade note in README).
 
 ## E. Toolchain
 
@@ -91,7 +92,7 @@ listener needs `robocopy /L /MIR` or a re-run of `task ext-install`.
 | [waza](https://github.com/microsoft/waza) | eval suite (`waza check skills/grill-with-ui`) | any | 0.39.0 ✓ |
 | ffmpeg | `task gif` demo re-record | any | 9.0 ✓ |
 | Playwright (`@playwright/test`) | `task test:e2e`, `task gif` | next to the repo or `PLAYWRIGHT_PKG` | **missing in this environment — e2e/gif blocked** ✗ |
-| Copilot CLI | `plugin install/update`, `task ext-install` verification | plugin-capable | present ✓ |
+| Copilot CLI | `plugin install/update` verification | plugin-capable | present ✓ |
 
 ## F. Zero-dependency guarantees (locked)
 

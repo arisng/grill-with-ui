@@ -164,10 +164,11 @@ what the agent actually runs:
 copilot plugin marketplace update grill-with-ui && copilot plugin update grill-with-ui
 ```
 
-Two copies sit outside that command: if the sync changed
-`.github/extensions/grill-monitor/`, run `task ext-install`; if it changed fork-sync
-itself, re-copy `.github/skills/fork-sync/` over `~/.agents/skills/fork-sync/`. The
-report prints a `BEHIND` line with the right remedy for each install. An installed copy
+Two copies sit outside that command: if the sync changed fork-sync itself, re-copy
+`.github/skills/fork-sync/` over `~/.agents/skills/fork-sync/`. The canvas extension
+needs no separate install — it ships inside the plugin and is discovered from the
+`com.github.copilot/` namespace, so `plugin update` carries it. The report prints a
+`BEHIND` line with the right remedy for each install. An installed copy
 that is never refreshed is a change nobody has.
 
 ## Edge cases the report cannot decide for you
