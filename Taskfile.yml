@@ -49,7 +49,7 @@ tasks:
       - node --test --test-force-exit com.github.copilot/extensions/grill-with-ui-canvas/test/extension.test.mjs
 
   test:e2e:
-    desc: Page end-to-end checks against a real serve (needs Playwright)
+    desc: Page end-to-end checks against the extension's standalone server (needs Playwright)
     summary: Drives page.html in Chromium — including the theme toggle and completion-sound
       cue checks. Set PLAYWRIGHT_PKG to @playwright/test's index.mjs; a raw Windows path is
       normalised here.
@@ -92,15 +92,16 @@ tasks:
   check:
     desc: Everything local — contract, issues, eval graders, unit, extension, page e2e, detector
     summary: The local CI (scripts/ci.mjs) plus the design detector. No cloud service is
-      involved. Browser suites are skipped with a notice when PLAYWRIGHT_PKG is unset, so a
-      machine without Playwright still runs every other step instead of failing on setup.
+      involved. A browser suite FAILS when PLAYWRIGHT_PKG is unset, so a green run always
+      means every suite ran; use `node scripts/ci.mjs --allow-skip` to accept the gap.
     cmds:
       - node scripts/ci.mjs
       - task detect
 
   check:fast:
-    desc: The cheap gate — contract, issues, eval graders, sound cues, unit and extension tests
-    summary: What the pre-push hook runs. Everything except the browser suites.
+    desc: The cheap gate — contract, identity, issues, eval graders, sound cues, unit and extension tests
+    summary: What the pre-push hook runs. Everything except the browser suites, which it
+      skips deliberately instead of failing.
     cmds:
       - node scripts/ci.mjs --fast
 

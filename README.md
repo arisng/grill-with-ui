@@ -299,9 +299,11 @@ prompt the agent follows), `server.mjs` (the CLI and the state.json merge), `pag
 rules), `visual-brief.md` (the visual subagent's contract), and `domain-brief.md` +
 `adr-template.md` (the standing docs it writes and their shape) — while
 `com.github.copilot/extensions/grill-with-ui-canvas/` holds the Copilot canvas: one
-`extension.mjs` (wiring), `extension.json` (dormant-until-first-use declarations),
-`store.mjs`, `http-server.mjs`, `monitor.mjs`, `ui/page.html`, and a `standalone.mjs`
-harness for the browser tests. `plugin.json` at the root makes it installable with
+`extension.mjs` (wiring), `store.mjs`, `http-server.mjs`, `monitor.mjs`, a `ui/` folder
+holding the page, and a `standalone.mjs` harness for the browser tests. The extension
+starts eagerly on every session — there is deliberately no `extension.json`, because this
+host rejected an advertised tool whose declaration did not match, which withdraws the whole
+extension. `plugin.json` at the root makes it installable with
 `copilot plugin install` (an Agent Plugins 1.0.0 manifest; `skills/` is discovered by
 convention and the canvas lives under the `com.github.copilot` namespace), and
 `.github/plugin/marketplace.json` registers the repo as its own marketplace. Also at the
@@ -344,19 +346,20 @@ node scripts/ci.mjs --fast    # everything except the browser suites
 task check       # node scripts/ci.mjs + the design detector
 task check:fast  # the cheap gate: what the pre-push hook runs
 task test        # unit tests (server CLI; green on Windows and POSIX, nothing skipped)
-task test:ext    # canvas extension: declaration check + routes, ui.json, monitor delivery
+task test:ext    # canvas extension: routes, ui.json, monitor delivery
 task test:e2e    # the page check (normalises a raw Windows PLAYWRIGHT_PKG path)
 task hooks:install  # run the gate automatically on every git push
 task             # list every task
 ```
 
 **There is no cloud CI, by design.** `scripts/ci.mjs` is the gate, and `task hooks:install`
-points `core.hooksPath` at the version-controlled `.githooks/`, so `git push` runs
-`scripts/ci.mjs --fast` first — contract, issue store, offline eval graders, sound cues, unit
-and extension tests — and a blocked push names the failing step (`git push --no-verify`
-bypasses one push deliberately). The browser suites stay a deliberate local run: they are
-skipped with a notice when `PLAYWRIGHT_PKG` is unset, so a machine without Playwright still
-runs everything else.
+points `core.hooksPath` at the version-controlled `.githooks/`, so `git commit` runs
+`scripts/check-identity.mjs` and `git push` runs `scripts/ci.mjs --fast` first — identity,
+contract, issue store, offline eval graders, sound cues, unit and extension tests — and a
+blocked push names the failing step (`git push --no-verify` bypasses one push deliberately).
+The browser suites stay a deliberate local run, and they **fail** rather than skip when
+`PLAYWRIGHT_PKG` is unset: a green bare `node scripts/ci.mjs` always means every suite ran.
+`--allow-skip` is how you say otherwise on purpose.
 
 Three of those gates exist to keep the repo's own rules true, and each is itself tested:
 
@@ -376,7 +379,8 @@ Three of those gates exist to keep the repo's own rules true, and each is itself
   path).
 
 The page check needs Playwright with Chromium; point `PLAYWRIGHT_PKG` at an existing install
-or run it with `@playwright/test` installed next to the repo. It starts a real server on a
+(`npm i @playwright/test` then `npx playwright install chromium`), or install it next to the
+repo. It starts the extension's standalone server on a
 throwaway session and drives the page end to end (staging, reload, send, working state,
 server restart, finished state). `test/page-sound.e2e.mjs` runs the same harness against
 the completion-sound contract: every trigger plays exactly its cue, history stays silent on
@@ -479,7 +483,7 @@ diff is evidence of intent, not a patch to apply.
 
 Two things make a sync land safely. First, `SKILL.md` is the product: its schema is
 implemented by `server.mjs`, `page.html`, the briefs, and the tests, so a schema change
-must move through all of them — see the skill's `references/contract-ripple.md`. Second,
+must move through all of them — see `.github/skills/fork-sync/references/contract-ripple.md`. Second,
 bump `metadata.version` in `skills/grill-with-ui/SKILL.md` together with `version` in
 `plugin.json` **and** the version in its `.github/plugin/marketplace.json` entry (all three
 are kept equal; `scripts/check-contract.mjs` fails if any two disagree, including the
