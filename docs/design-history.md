@@ -276,3 +276,40 @@ Entries marked **Locked decision** are still in force. Entries marked *Supersede
   `scripts/check-contract.mjs`, whose manifest rule compares version, description and source
   and is itself proved against a drifted fixture on every run, because a lockstep assertion
   that cannot be shown to fire is the guard that rots first.
+- **The browser tab becomes a Copilot canvas** (2026-12-04). The interview page was served by
+  `node server.mjs serve` and woken by a Persistent Monitor or the `grill-monitor` SDK
+  extension. It now runs inside the `grill-interview` canvas: the extension starts the
+  session's loopback server and delivers each Send with `session.send`, so one process serves
+  and watches. `serve`, `wait`, `url`, `server.json` and the `monitor.json` lock are deleted
+  outright — they existed to let two processes share one session, which one extension process
+  cannot. **Chosen over keeping both surfaces**, because two owners of one port and one event
+  file is the class of bug this repo keeps paying for; the cost is stated plainly, not hidden:
+  a terminal-only Copilot session has no UI, so `SKILL.md` now requires a canvas host. It also
+  retired the harness for the three Playwright suites, which were rebuilt against the
+  extension's own standalone server.
+
+- **Staged answers move out of the browser into `ui.json`** (2026-12-04). The page kept staged
+  answers in `localStorage`, keyed by origin. A canvas picks a new ephemeral port on every
+  start, so the origin changes, the store is empty, and the user's ticks vanish on reload. They
+  now live in the session folder's `ui.json`, written by the extension server on the page's
+  behalf and readable by the agent through `grill_read_staged` (read-only: the agent never
+  writes it, so the one-writer-per-file rule and the absence of locks both survive). The old
+  `localStorage` value is imported once on first contact. **Chosen over a stable port**, because
+  a remembered port is the `server.json` mechanism just deleted, and over `sessionStorage`,
+  which is keyed by origin in exactly the same way.
+
+- **The commit identity is a guardrail, not a convention** (2026-12-05). A repo-local
+  `[user] name = t / email = a@b.c` sat in `.git/config` for six weeks and authored 84 commits.
+  Nothing objected, because git accepts any string and no gate read the identity. Repairing it
+  cost a `filter-branch` rehearsal, a clone, a tree-hash comparison and a force-push. The fix is
+  a `pre-commit` hook and a `check-identity` gate step, both of which reject a placeholder name
+  or a fixture domain. **Chosen over a note in the README**, because a rule that only catches a
+  mistake a human notices catches it too late, and the detection is milliseconds.
+
+- **The local gate fails rather than skips** (2026-12-05). `scripts/ci.mjs` exited 0 while
+  printing `6 passed, 3 skipped` when Playwright was absent, so "the gate is green" was true and
+  meaningless at once — and the page's `save()` path, uncovered by those three suites, reached a
+  real install with a data-loss bug. A missing browser is now a FAIL with the install command
+  printed; `--fast` and `--allow-skip` are the two deliberate ways to accept the gap, and both
+  say so in the summary. `--only=<id>` was added at the same time, because checking one commit's
+  contract regressions otherwise cost the whole series.
