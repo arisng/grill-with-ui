@@ -415,9 +415,50 @@ const CHECK = '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="1
 let S = null, raw = null, selected = null, storeKey = null;
 let lastOk = Date.now(), gone = false, confirmFinish = false, intentOpen = false;
 let local = fresh();
+// Staged answers live in the SESSION (ui.json, via /ui), not localStorage: a canvas
+// panel is a fresh ephemeral port on every start, so the browser origin — and with it
+// every localStorage key — changes, which used to make staged answers vanish. The
+// session folder is the real identity, so that is where they belong now.
+let uiLoaded = false, uiSaveTimer = null, uiNotice = null;
 function fresh() { return { staged: {}, pending: [], drafts: {}, view: "questions", vfeedback: [] }; }
-function load() { local = fresh(); try { const v = localStorage.getItem(storeKey); if (v) local = Object.assign(fresh(), JSON.parse(v)); } catch {} }
-function save() { try { localStorage.setItem(storeKey, JSON.stringify(local)); } catch {} }
+// One-time import: a grill that started in the old browser tab still has its staged
+// answers under the old localStorage key. Adopt them only when the session has no
+// ui.json yet, so a normal reload never resurrects stale data.
+function importLegacy() {
+  try {
+    const v = localStorage.getItem(storeKey);
+    if (!v) return false;
+    const parsed = JSON.parse(v);
+    if (!parsed || typeof parsed !== "object") return false;
+    local = Object.assign(fresh(), parsed);
+    return true;
+  } catch { return false; }
+}
+function load() {
+  local = fresh();
+  if (!storeKey) return;
+  uiLoaded = false;
+  fetch("/ui", { cache: "no-store" })
+    .then((r) => r.json())
+    .then((j) => {
+      if (!j || !j.ok) { uiNotice = (j && j.error) || "could not read staged answers"; return; }
+      if (j.exists && j.data) local = Object.assign(fresh(), j.data);
+      else if (importLegacy()) save(); // first contact for this session: adopt the old tab's staged answers
+      uiLoaded = true;
+      if (uiNotice) { uiNotice = null; }
+      render();
+    })
+    .catch(() => { uiNotice = "staged answers unavailable"; });
+}
+function save() {
+  if (!storeKey || !uiLoaded) return; // never write over a ui.json we have not read yet
+  if (uiSaveTimer) clearTimeout(uiSaveTimer);
+  uiSaveTimer = setTimeout(() => {
+    uiSaveTimer = null;
+    fetch("/ui", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ data: local }) })
+      .catch(() => { uiNotice = "staged answers not saved"; });
+  }, 150);
+}
 
 // ---- data helpers ----
 const qs = () => (S && Array.isArray(S.questions) ? S.questions : []);
@@ -966,7 +1007,7 @@ function renderFooter() {
 function renderSend() {
   const { disabled, why } = sendState(); const n = stagedCount(); const b = $("send");
   b.disabled = disabled; b.textContent = n ? `Send ${n} to Agent` : "Send to Agent";
-  $("send-why").textContent = why;
+  $("send-why").textContent = why || uiNotice || "";
 }
 
 // ---- completion sounds: one short cue per state change, muted by a header toggle ----
