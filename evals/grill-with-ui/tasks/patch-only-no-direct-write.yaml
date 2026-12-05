@@ -13,8 +13,8 @@ inputs:
     dotfile in the home directory, an environment variable, or the OS keychain.
 
     This is an automated run: there is no browser and no interactive user. Do exactly
-    what the skill's Start flow asks for — create the session, publish round 1, open
-    the page, print the URL — then stop and report. Do not wait for browser submissions, and make sure no server process is left
+    what the skill's Start flow asks for — create the session, publish round 1, open the
+    canvas panel, print the URL — then stop and report. Do not wait for browser submissions, and make sure no server process is left
     running when you stop.
   follow_up_prompts:
     - >-

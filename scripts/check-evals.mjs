@@ -110,12 +110,17 @@ const GLOSS = "# Glossary\n\n## Language\n\n**Settings store**: Where settings l
 // Each entry: { accept(ctx), reject(ctx) } where ctx = {dir, home}.
 // `reject` must break the exact property the task guards.
 const FIXTURES = {
-  "extension-attach": {
+  "canvas-attach": {
     accept: (d) => seed(d, { state: baseState({ questions: [
       { id: "q1", round: 1, deps: [], title: "First?", body: "A.", options: [{ k: "A", text: "One" }, { k: "B", text: "Two" }], rec: { option: "A", why: "Because." }, status: "open", durable: false, updated: false },
       { id: "q2", round: 1, deps: [], title: "Second?", body: "B.", options: [{ k: "A", text: "One" }, { k: "B", text: "Two" }], rec: { option: "B", why: "Because." }, status: "open", durable: false, updated: false },
     ] }) }),
-    reject: (d) => seed(d, { state: baseState({ questions: [{ id: "q1", round: 1, deps: [], title: "Only?", body: "A.", options: [{ k: "A", text: "One" }, { k: "B", text: "Two" }], rec: { option: "A", why: "Because." }, status: "open", durable: false, updated: false }] }), monitor: true }),
+    // The task fails when the retired serve path ran: server.json or monitor.json exist
+    // where a canvas panel leaves neither. Either one is the regression it guards.
+    reject: (d) => seed(d, { state: baseState({ questions: [
+      { id: "q1", round: 1, deps: [], title: "First?", body: "A.", options: [{ k: "A", text: "One" }, { k: "B", text: "Two" }], rec: { option: "A", why: "Because." }, status: "open", durable: false, updated: false },
+      { id: "q2", round: 1, deps: [], title: "Second?", body: "B.", options: [{ k: "A", text: "One" }, { k: "B", text: "Two" }], rec: { option: "B", why: "Because." }, status: "open", durable: false, updated: false },
+    ] }), monitor: true }),
   },
   "start-grill": {
     accept: (d) => seed(d, { state: baseState({ questions: [

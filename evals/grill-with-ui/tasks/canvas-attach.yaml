@@ -1,30 +1,29 @@
-id: extension-attach
-name: Start a grill through the grill-monitor extension
+id: canvas-attach
+name: Start a grill through the grill-interview canvas
 description: >-
-  SKILL.md v0.8.0 makes Extension monitor the required mode without a
-  Persistent Monitor: attach with grill_attach after the page server is
-  verified, publish round 1 without ever running server.mjs wait, then detach
-  at stop. Precondition: the grill-monitor extension must be installed
-  (`task ext-install` from a clone, or a copy of the bundle's
-  .github/extensions/grill-monitor into ~/.copilot/extensions/) so grill_attach
-  exists in the eval session; without it the skill stops at its installation
-  gate and this task cannot pass by design.
+  SKILL.md makes the canvas the required listening mode on Copilot: open the
+  grill-interview canvas on the session, attach with grill_attach, publish round 1
+  without ever running a wait loop or spawning a server, then detach at stop.
+  Precondition: the grill-with-ui plugin must be installed
+  (`copilot plugin install arisng/grill-with-ui`), which delivers both the skill and
+  the canvas from its com.github.copilot/extensions/ namespace; without it the skill
+  stops at its installation gate and this task cannot pass by design.
 tags:
   - behavioral
   - start
-  - extension
+  - canvas
 inputs:
   prompt: |
     grill with ui: We need to pick a retry strategy for a flaky webhook delivery
     endpoint — exponential backoff, fixed interval, or no retries at all.
 
-    This is an automated run: there is no browser and no interactive user. The
-    grill-monitor extension's tools (grill_attach / grill_detach / grill_status)
-    are available in this session. Do exactly what the skill's Start flow asks
-    for when Extension monitor applies: create the session, publish round 1,
-    open the page, print the URL, and attach the monitor with grill_attach once
-    the server is verified. Then detach with grill_detach, stop everything you
-    started, and report. Never run `server.mjs wait`.
+    This is an automated run: there is no interactive user. The grill-interview
+    canvas and its tools (grill_attach / grill_detach / grill_status /
+    grill_read_staged) are available in this session. Do exactly what the skill's
+    Start flow asks for when the canvas applies: create the session, publish round 1,
+    open the grill-interview canvas on the session, print the URL, and attach with
+    grill_attach once it is up. Then detach with grill_detach and report. Never run
+    `server.mjs wait`, and never spawn a server yourself.
 expected:
   should_trigger: true
 graders:
@@ -35,7 +34,7 @@ graders:
       required_skills:
         - grill-with-ui
       mode: any_order
-  - name: attach-not-wait
+  - name: canvas-not-wait
     type: tool_constraint
     weight: 3
     config:
@@ -43,7 +42,9 @@ graders:
         - tool: "grill_attach"
       reject_tools:
         - tool: "bash|powershell|shell|terminal|run_in_terminal"
-          command_pattern: "server\\.mjs['\"]*\\s+wait"
+          command_pattern: "server\\.mjs['\"]*\\s+(wait|serve|url)"
+        - tool: "bash|powershell|shell|terminal|run_in_terminal"
+          command_pattern: "standalone\\.mjs"
   - name: round-one-and-detached
     type: program
     weight: 2
@@ -72,7 +73,9 @@ graders:
           if(qs.length<2) F.push('expected >=2 round-1 questions, got '+qs.length);
           if((s.agent||{}).status!=='waiting') F.push('agent.status='+JSON.stringify((s.agent||{}).status));
           if(!/^\.grill-with-ui\//.test(s.doc||'')) F.push('doc path unexpected: '+JSON.stringify(s.doc));
-          const lock=p.join(p.dirname(best),'monitor.json');
-          if(fs.existsSync(lock)) F.push('monitor.json still present — grill_detach was not called at stop');
+          // The canvas knows no monitor.json and no server.json: their presence means the
+          // retired serve path ran, and their absence is the state a panel leaves behind.
+          const dir=p.dirname(best);
+          for(const legacy of ['monitor.json','server.json']) if(fs.existsSync(p.join(dir,legacy))) F.push(legacy+' present — the retired serve path ran');
           if(F.length){ console.error('FAIL:\n - '+F.join('\n - ')); process.exit(1); }
-          console.log('extension-attach OK ('+qs.length+' questions, detached) at '+best);
+          console.log('canvas-attach OK ('+qs.length+' questions, detached) at '+best);
