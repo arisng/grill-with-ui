@@ -45,6 +45,9 @@ Conventional Commits (Tier 1) and the extended `agent`/`copilot`/
 - `readme`: the root `README.md`.
 - `issues`: `issues/**` — the local markdown issue documents at the
   repository root (triage records, task and RFC files worked incrementally).
+- `reference`: `docs/references/**` — background notes a decision points at
+  (the extension-versus-canvas comparison), distinct from `design`'s dated
+  decision records.
 - `constitution`: `.github/git-scope-constitution.md` and
   `.github/git-scope-inventory.md`.
 
@@ -131,6 +134,21 @@ Conventional Commits (Tier 1) and the extended `agent`/`copilot`/
 3. Record the change under Amendment History and bump Last Updated.
 
 ## Amendment History
+
+### 2026-12-05 - Amendment #12
+
+**Changes:**
+- Added the `reference` scope under the `docs` type, for `docs/references/**`.
+
+**Rationale:**
+Amendment #11 committed `docs/references/copilot_extensions_vs_canvas_extensions_cheat_sheet.md`
+to record the extension-versus-canvas distinction, but no `docs` scope covered a background
+note that is neither a dated decision record (`design`) nor skill prose (`skill`). The scope
+keeps the next such note out of `docs(design)`, which would imply a decision log entry that
+does not exist.
+
+**Migration Notes:**
+No history rewriting; the scope is new, so no earlier commit is affected.
 
 ### 2026-12-05 - Amendment #11
 
