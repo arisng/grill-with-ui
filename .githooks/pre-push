@@ -11,8 +11,9 @@
 #
 # Bypass deliberately (a docs-only push, a work-in-progress branch):
 #   git push --no-verify
+root=$(git rev-parse --show-toplevel) || exit 1
 echo "pre-push: running the local gate (scripts/ci.mjs --fast)..."
-if node scripts/ci.mjs --fast; then
+if node "$root/scripts/ci.mjs" --fast; then
   echo "pre-push: gate green"
   exit 0
 fi
