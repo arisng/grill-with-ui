@@ -122,7 +122,10 @@ What the agent needs at run time:
   and wakes the agent once per Send. With neither listener the skill stops and runs its
   installation gate rather than polling. The agent keeps listening after replies and
   completed visuals, until the user finishes or explicitly pauses; a running server is
-  not a substitute for that listener.
+  not a substitute for that listener. Attaching is also the recovery point: if the
+  extension reloads (the panel gets a new port) or the chat attaches late, every Send
+  already on disk is replayed on the next attach, and the panel says "Listener detached"
+  instead of pretending to wait when no listener is there.
 - **Optionally a subagent tool**, for Visualize. With one, the visual is drawn in the
   background while you keep answering. Without one, the agent draws it inline and that
   turn takes longer.

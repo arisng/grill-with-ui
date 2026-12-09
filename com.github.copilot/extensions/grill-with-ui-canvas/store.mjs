@@ -31,19 +31,38 @@ export const paths = (dir) => ({
   ui: path.join(dir, "ui.json"),
 });
 
+// A Windows sharing violation (the target is open in another process for a moment,
+// which is exactly what an atomic swap looks like) is transient, so a swap retries it
+// instead of failing the patch. Everything else is a real error and is thrown at once.
+const TRANSIENT = new Set(["EPERM", "EACCES", "EBUSY", "EMFILE"]);
+const sleepSync = (ms) => {
+  // Atomics.wait blocks the thread without a busy loop where the host allows it.
+  try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
+  catch { const until = Date.now() + ms; while (Date.now() < until) { /* short backoff */ } }
+};
+
 // Atomic: a uniquely named temp file in the same folder, then rename over the
-// target, so a concurrent reader never sees a half-written file.
-export function writeJsonAtomic(file, obj) {
+// target, so a concurrent reader never sees a half-written file. The rename retries
+// a transient sharing violation with a short backoff: the patch is idempotent, and
+// a reader (the page, the monitor, a second patch) can hold the file for a moment.
+// `io` is a test seam: it proves the retry without waiting on a real lock.
+export function writeJsonAtomic(file, obj, { attempts = 6, delayMs = 20, io = fs } = {}) {
   const text = JSON.stringify(obj, null, 2) + "\n";
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  try {
-    fs.writeFileSync(tmp, text);
-    fs.renameSync(tmp, file);
-  } catch (e) {
-    try { fs.rmSync(tmp, { force: true }); } catch { /* nothing to clean */ }
-    throw e;
+  let lastErr = null;
+  for (let i = 0; i < attempts; i++) {
+    const tmp = `${file}.${process.pid}.${Date.now()}.${i}.tmp`;
+    try {
+      io.writeFileSync(tmp, text);
+      io.renameSync(tmp, file);
+      return Buffer.byteLength(text);
+    } catch (e) {
+      lastErr = e;
+      try { io.rmSync(tmp, { force: true }); } catch { /* nothing to clean */ }
+      if (!TRANSIENT.has(e.code)) throw e;
+      sleepSync(delayMs * (i + 1));
+    }
   }
-  return Buffer.byteLength(text);
+  throw lastErr;
 }
 
 // ---- sessions: discovery ----
@@ -132,6 +151,28 @@ export function safeReadHandled(dir) {
     return -1;
   }
 }
+
+// Attaching must not depend on catching the file between two swaps. On Windows a
+// rename over an open file is a sharing violation for a few milliseconds, so an
+// attach that reads `handled` retries a transient unreadable file. A corrupt
+// `agent.handled` is NOT transient and still throws: coercing it to 0 would replay
+// the whole history. `read` is a test seam (the retry blocks, so a timer cannot
+// repair the file mid-loop the way another process does in production).
+export function readHandledWithRetry(dir, { attempts = 5, delayMs = 20, read = readHandled } = {}) {
+  let lastErr = null;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return read(dir);
+    } catch (e) {
+      lastErr = e;
+      if (e.code !== "bad-state") throw e;
+      if (i + 1 < attempts) sleepSync(delayMs * (i + 1));
+    }
+  }
+  throw lastErr;
+}
+
+// ---- sessions: discovery ----
 
 const isOpen = (q) => q.status === "open" || q.status === "reopened";
 
@@ -226,7 +267,67 @@ export function readUi(dir) {
   }
   const bad = validUi(parsed);
   if (bad) return { ok: false, error: bad, data: EMPTY_UI(), exists: true };
-  return { ok: true, data: { ...EMPTY_UI(), ...parsed.data }, exists: true };
+  return { ok: true, data: reconcileStaged(dir, { ...EMPTY_UI(), ...parsed.data }), exists: true };
+}
+
+// ---- staged answers that a Send already carried ----
+//
+// The page clears its staged snapshot when it Sends, but ui.json is also written by
+// whatever page instance is alive, and a page reloaded from a stale ui.json (or a
+// PUT that overtook the clear) put an APPLIED answer back on screen. Reading the
+// send log closes that loop without a page change: an entry that an acknowledged
+// Send carried, and that state.json already records, is not staged any more.
+//
+// Only entries that are provably applied are dropped — the same answer must be in
+// the acked send AND in state.json. A re-staged answer the agent has not recorded,
+// or a staged thread (duplicates are legal there), is kept.
+const sameAnswer = (a, b) =>
+  Boolean(a && b) && a.kind === b.kind &&
+  (a.option ?? null) === (b.option ?? null) && (a.text ?? null) === (b.text ?? null);
+
+export function reconcileStagedData(data, { handled, events, state }) {
+  const staged = data && data.staged && typeof data.staged === "object" ? data.staged : {};
+  const out = {};
+  const seqAcked = Number.isFinite(handled) ? handled : -1;
+  const acked = [];
+  for (const { ev } of events || []) {
+    if ((Number(ev.seq) || 0) > seqAcked) continue;
+    if (Array.isArray(ev.actions)) acked.push(...ev.actions);
+  }
+  const questions = new Map();
+  for (const q of (state && Array.isArray(state.questions) ? state.questions : [])) {
+    if (q && typeof q.id === "string") questions.set(q.id, q);
+  }
+  for (const [id, s] of Object.entries(staged)) {
+    if (!s || typeof s !== "object") { out[id] = s; continue; }
+    const next = { ...s };
+    const q = questions.get(id);
+    const had = (type) => acked.some((a) => a && a.q === id && a.type === type);
+    if (next.answer && q && sameAnswer(next.answer, q.answer) &&
+      acked.some((a) => a && a.q === id && a.type === "answer" &&
+        sameAnswer(next.answer, { kind: a.kind, option: a.option, text: a.text }))) {
+      delete next.answer;
+    }
+    if (next.defer && q && q.status === "deferred" && had("defer")) delete next.defer;
+    if (next.reopen && q && (q.status === "reopened" || q.status === "open") && had("reopen")) delete next.reopen;
+    if (next.answer || next.defer || next.reopen || (Array.isArray(next.thread) && next.thread.length)) out[id] = next;
+  }
+  return { ...data, staged: out };
+}
+
+function reconcileStaged(dir, data) {
+  const handled = safeReadHandled(dir);
+  if (handled < 0) return data; // an unreadable state.json proves nothing: keep the staged work
+  try {
+    const state = readState(dir);
+    return reconcileStagedData(data, {
+      handled,
+      events: readEvents(paths(dir).events),
+      state: state || { questions: [] },
+    });
+  } catch {
+    return data;
+  }
 }
 
 export function writeUi(dir, data) {
@@ -244,6 +345,9 @@ export function writeUi(dir, data) {
       vfeedback: Array.isArray(data.vfeedback) ? data.vfeedback : [],
     },
   };
+  // A page instance reloaded from a stale ui.json PUTs an applied answer back; the
+  // same reconciliation the read applies runs here, so the stale write cannot win.
+  payload.data = reconcileStaged(dir, payload.data);
   try {
     return writeJsonAtomic(paths(dir).ui, payload);
   } catch (e) {

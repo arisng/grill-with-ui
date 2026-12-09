@@ -414,6 +414,10 @@ const CHECK = '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="1
 
 let S = null, raw = null, selected = null, storeKey = null;
 let lastOk = Date.now(), gone = false, confirmFinish = false, intentOpen = false;
+// The listener (the extension's Send monitor) is a different object from this
+// server, so the page asks /link whether the agent is still attached: a detached
+// listener means a Send is saved but cannot wake anyone.
+let link = null;
 let local = fresh();
 // Staged answers live in the SESSION (ui.json, via /ui), not localStorage: a canvas
 // panel is a fresh ephemeral port on every start, so the browser origin — and with it
@@ -564,11 +568,23 @@ async function poll() {
     const text = await r.text();
     lastOk = Date.now();
     if (gone) { gone = false; render(); }
+    const wasAttached = link ? link.attached : null;
+    link = await readLink();
+    if (wasAttached !== null && link && link.attached !== wasAttached) render();
     if (text !== raw) { raw = text; S = JSON.parse(text); onState(); } else tick();
   } catch {
+    link = null;
     if (!gone && Date.now() - lastOk > GONE_AFTER_MS) { gone = true; render(); } else tick();
   }
   setTimeout(poll, 1000);
+}
+async function readLink() {
+  try {
+    const r = await fetch("/link", { cache: "no-store" });
+    if (!r.ok) return null;
+    const j = await r.json();
+    return j && typeof j === "object" ? j : null;
+  } catch { return null; }
 }
 function onState() {
   const key = "grill:" + (S.project || "") + ":" + (S.created || "");
@@ -629,6 +645,7 @@ function sendState(needStaged = true) {
   if (locked()) return { disabled: true, why: "" };
   if (gone) return { disabled: true, why: "server gone" };
   if (needStaged && !stagedCount()) return { disabled: true, why: "" };
+  if (link && link.attached === false) return { disabled: false, why: "The listener is detached: this Send is saved in the session but cannot wake the agent. Ask it to re-attach first." };
   if (a.status === "working") {
     const ms = Date.now() - Date.parse(a.since || 0);
     if (!(ms > WORKING_GRACE_MS)) return { disabled: true, why: "" };
@@ -783,6 +800,11 @@ function renderBanner() {
     b.textContent = `Finished · the design doc was written to ${f.doc || S.doc || "the doc path"}${f.visual ? ", the visual to " + f.visual : ""}${gloss ? ", the glossary to " + gloss : ""}${adrs.length ? `, ${adrs.length} ADR${adrs.length === 1 ? "" : "s"} to ${adir}` : ""}${skipped > 0 ? ` (${skipped} decision${skipped === 1 ? "" : "s"} skipped)` : ""}${f.at ? " at " + timeOf(f.at) : ""}.`;
   }
   else if (gone) { b.className = "show"; b.textContent = "Server gone. Resume the grill from the terminal; this tab reconnects by itself."; }
+  else if (link && link.attached === false) {
+    b.className = "show";
+    b.textContent = "Listener detached. A Send is still saved in the session, but it cannot wake the agent: ask the agent to re-attach (grill_attach), then Send again."
+      + (Number(link.stranded) > 0 ? ` ${link.stranded} Send${link.stranded === 1 ? "" : "s"} already waiting.` : "");
+  }
   else { b.className = ""; b.textContent = ""; }
 }
 function renderHeader() {
@@ -844,6 +866,7 @@ function renderStatus() {
   const dot = $("agent-dot"), txt = $("agent-status");
   if (gone) { dot.className = "dot gone"; txt.textContent = "server gone"; return; }
   if (!S) return;
+  if (link && link.attached === false && !S.finished) { dot.className = "dot gone"; txt.textContent = "agent not listening"; document.querySelector("header").classList.remove("working"); return; }
   const a = S.agent || {};
   if (S.finished) { dot.className = "dot"; txt.textContent = "finished"; document.querySelector("header").classList.remove("working"); return; }
   const working = a.status === "working";

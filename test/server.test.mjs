@@ -600,6 +600,23 @@ test("patch: terms are keyed by term; a known term is replaced whole, a new one 
   rejected(session, { terms: [{ def: "no term" }] }, /term/);
 });
 
+test("patch: terms given as an object keyed by term land the same way, and null deletes one", () => {
+  // SKILL.md describes terms as keyed by term, which reads as an object; accepting
+  // both shapes is what stops a correct patch from being rejected (2026-12-09).
+  const session = seeded({ terms: [{ term: "round", def: "One turn.", avoid: [] }, { term: "send", def: "One press.", avoid: [] }] });
+  applied(session, { terms: { round: { def: "The frontier of one turn." }, frontier: { def: "Askable now.", avoid: ["queue"] } } });
+  assert.deepEqual(stateOf(session).terms, [
+    { term: "round", def: "The frontier of one turn." },
+    { term: "send", def: "One press.", avoid: [] },
+    { term: "frontier", def: "Askable now.", avoid: ["queue"] },
+  ]);
+  applied(session, { terms: { send: null } });
+  assert.deepEqual(stateOf(session).terms.map((t) => t.term), ["round", "frontier"]);
+  rejected(session, { terms: { round: { def: ["not a string"] } } }, /round.*def/);
+  rejected(session, { terms: 3 }, /terms/);
+  rejected(session, { terms: [null] }, /term/);
+});
+
 test("patch: invalid JSON, a failed validation, a bad shape, or a missing state.json exits non-zero with one stderr line and leaves state.json untouched", () => {
   const session = seeded({ questions: [qn("q1", 1)] });
   rejected(session, "{ nope", /JSON/);

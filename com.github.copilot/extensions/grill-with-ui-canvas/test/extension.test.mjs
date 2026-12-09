@@ -9,7 +9,7 @@
 
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, renameSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -18,7 +18,7 @@ process.env.GRILL_HOME = home;
 
 const store = await import("../store.mjs");
 const { createSessionServer } = await import("../http-server.mjs");
-const { createMonitorRegistry } = await import("../monitor.mjs");
+const { createMonitorRegistry, attachSession } = await import("../monitor.mjs");
 
 const now = () => new Date().toISOString();
 
@@ -111,7 +111,6 @@ describe("store: ui.json", () => {
     assert.equal(ui.exists, false);
     assert.deepEqual(ui.data, store.EMPTY_UI());
   });
-
   test("writeUi round-trips staged answers", () => {
     const dir = makeSession();
     const data = { staged: { q1: { answer: { kind: "option", option: "B" } } }, pending: [], drafts: {}, view: "visualize", vfeedback: ["nice"] };
@@ -177,6 +176,98 @@ describe("store: ui.json", () => {
     assert.equal(s.open, 1);
     assert.equal(s.handled, 7);
     assert.deepEqual(s.visual && { kind: s.visual.kind, version: s.visual.version, stale: s.visual.stale }, { kind: "diagram", version: 2, stale: true });
+  });
+});
+
+describe("store: the atomic swap retries a transient sharing violation", () => {
+  test("a transient EPERM on the rename is retried and the swap lands", () => {
+    const dir = makeSession();
+    const file = join(dir, "swap.json");
+    let refusals = 2;
+    const io = {
+      writeFileSync,
+      rmSync,
+      renameSync: (from, to) => {
+        if (refusals-- > 0) { const e = new Error("EPERM: operation not permitted, rename"); e.code = "EPERM"; throw e; }
+        renameSync(from, to);
+      },
+    };
+    store.writeJsonAtomic(file, { applied: true }, { io, delayMs: 1 });
+    assert.equal(JSON.parse(readFileSync(file, "utf8")).applied, true);
+    assert.equal(refusals, -1, "the retry gave up after the two refusals were retried");
+  });
+
+  test("a real error (ENOSPC) is not retried", () => {
+    const dir = makeSession();
+    const file = join(dir, "swap.json");
+    let calls = 0;
+    const io = {
+      writeFileSync,
+      rmSync,
+      renameSync: () => { calls++; const e = new Error("ENOSPC"); e.code = "ENOSPC"; throw e; },
+    };
+    assert.throws(() => store.writeJsonAtomic(file, { x: 1 }, { io, delayMs: 1 }), /ENOSPC/);
+    assert.equal(calls, 1, "an error a retry cannot fix fails on the first attempt");
+  });
+});
+
+describe("store: readHandledWithRetry", () => {
+  test("retries a transiently unreadable state.json and reports the last value", () => {
+    const dir = makeSession({ agent: { status: "waiting", handled: 4 } });
+    let reads = 0;
+    const flaky = () => {
+      reads++;
+      if (reads < 3) throw Object.assign(new Error("unreadable state.json"), { code: "bad-state" });
+      return store.readHandled(dir);
+    };
+    assert.equal(store.readHandledWithRetry(dir, { attempts: 5, delayMs: 1, read: flaky }), 4);
+    assert.equal(reads, 3);
+  });
+
+  test("gives up after the attempts and reports the last error", () => {
+    const dir = makeSession();
+    let reads = 0;
+    const never = () => { reads++; throw Object.assign(new Error("unreadable state.json"), { code: "bad-state" }); };
+    assert.throws(() => store.readHandledWithRetry(dir, { attempts: 3, delayMs: 1, read: never }), /unreadable/);
+    assert.equal(reads, 3);
+  });
+
+  test("a corrupt agent.handled still throws instead of being coerced", () => {
+    const dir = makeSession({ agent: { status: "waiting", handled: "3" } });
+    assert.throws(() => store.readHandledWithRetry(dir, { attempts: 2, delayMs: 1 }), /not a non-negative integer/);
+  });
+});
+
+describe("store: staged answers an acked Send already carried", () => {
+  const answered = (id, option) => ({ id, round: 1, title: "t", status: "answered", rec: { option: "A", why: "w" }, answer: { kind: "accept", option } });
+
+  test("reading ui.json drops an applied answer but keeps unrecorded staged work", () => {
+    // The 2026-12-09 session: a page reloaded from a stale ui.json showed q5's
+    // applied answer as staged again, and a stale PUT could write it back.
+    const dir = makeSession({ agent: { status: "waiting", handled: 0 }, questions: [answered("q5", "D")] });
+    const e = store.appendSend(dir, [{ q: "q5", type: "answer", kind: "accept", option: "D" }]);
+    const st = JSON.parse(readFileSync(join(dir, "state.json"), "utf8"));
+    st.agent.handled = e.seq;
+    writeFileSync(join(dir, "state.json"), JSON.stringify(st));
+    store.writeUi(dir, {
+      staged: {
+        q5: { answer: { kind: "accept", option: "D" } },   // applied by the acked send
+        q6: { answer: { kind: "accept", option: "A" } },   // never recorded: the user's next answer
+        q7: { thread: ["a staged message that is still pending"] },
+      },
+      pending: [], drafts: {}, view: "questions", vfeedback: [],
+    });
+    const ui = store.readUi(dir);
+    assert.deepEqual(Object.keys(ui.data.staged).sort(), ["q6", "q7"]);
+    const onDisk = JSON.parse(readFileSync(join(dir, "ui.json"), "utf8"));
+    assert.deepEqual(Object.keys(onDisk.data.staged).sort(), ["q6", "q7"], "the write is reconciled too, so a stale page cannot resurrect it");
+  });
+
+  test("an unacked send's answer stays staged", () => {
+    const dir = makeSession({ agent: { status: "waiting", handled: 0 }, questions: [answered("q5", "D")] });
+    store.appendSend(dir, [{ q: "q5", type: "answer", kind: "accept", option: "D" }]); // seq 1, not acked (handled 0)
+    store.writeUi(dir, { staged: { q5: { answer: { kind: "accept", option: "D" } } }, pending: [], drafts: {}, view: "questions", vfeedback: [] });
+    assert.deepEqual(Object.keys(store.readUi(dir).data.staged), ["q5"], "the agent has not handled it: it is still the user's work");
   });
 });
 
@@ -330,6 +421,23 @@ describe("http-server: routes", () => {
     assert.equal(r.status, 404);
     assert.equal((await r.json()).error, "not found");
   });
+
+  test("GET /link reports the listener the page cannot otherwise see", async () => {
+    const session2 = makeSession();
+    let state = { attached: false, stranded: 2 };
+    const srv2 = createSessionServer({ session: session2, pageFile, onSend: () => {}, onLink: () => state });
+    const u2 = (await srv2.listen(0)).url;
+    const j = await (await fetch(u2 + "link")).json();
+    assert.deepEqual(j, { ok: true, attached: false, stranded: 2 });
+    state = { attached: true, stranded: 0 };
+    assert.equal((await (await fetch(u2 + "link")).json()).attached, true);
+    await srv2.close();
+    // With no callback the route still answers, so an old caller never hangs.
+    const srv3 = createSessionServer({ session: session2, pageFile, onSend: () => {} });
+    const u3 = (await srv3.listen(0)).url;
+    assert.equal((await (await fetch(u3 + "link")).json()).attached, false);
+    await srv3.close();
+  });
 });
 
 describe("monitor: serialized delivery", () => {
@@ -435,6 +543,69 @@ describe("monitor: serialized delivery", () => {
     await sleep(30);
     assert.equal(wakes.length, 0);
   });
+
+  // The 2026-12-09 session: the extension restarted (a new port each time), the
+  // monitor was gone, and a Send already delivered was never acknowledged and never
+  // delivered again — it sat on disk while the user re-staged the same answers.
+  test("a Send stranded by a restart is delivered once on the next attach", async () => {
+    const dir = makeSession();
+    const first = harness(dir);
+    first.mon.attach(dir, { handled: 0 });
+    const e = store.appendSend(dir, [{ q: "q1", type: "answer", kind: "accept", option: "A" }]);
+    first.mon.offer(dir, e.seq, e.line);
+    await sleep(30);
+    assert.equal(first.wakes.length, 1, "delivered, then never acked");
+    first.mon.detachAll();                    // the process dies
+
+    const second = harness(dir);              // a fresh process reads the same files
+    const att = attachSession(second.mon, dir);
+    await sleep(30);
+    assert.equal(second.wakes.length, 1, "the stranded Send is delivered again");
+    assert.match(second.wakes[0], /while no listener was attached .*recovery/);
+    assert.equal(att.recovered, 1);
+    assert.equal(second.mon.status(dir).stranded, 0);
+
+    setHandled(dir, e.seq);                   // the agent applies it and acks
+    await sleep(60);
+    second.mon.detachAll();
+    const third = harness(dir);
+    attachSession(third.mon, dir);
+    await sleep(30);
+    assert.equal(third.wakes.length, 0, "an acked Send is never replayed");
+    third.mon.detachAll();
+  });
+
+  test("attachSession attaches even when state.json cannot be read, and replays nothing it cannot account for", async () => {
+    const dir = makeSession();
+    const e = store.appendSend(dir, [{ q: "q1", type: "answer" }]);
+    writeFileSync(join(dir, "state.json"), "{");     // a sharing violation mid-swap
+    const { mon, wakes } = harness(dir);
+    const att = attachSession(mon, dir);
+    assert.equal(att.attached, true, "the attachment must not be lost to a transient read");
+    assert.match(String(att.stateError), /bad-state/);
+    await sleep(30);
+    assert.equal(wakes.length, 0, "an unknown watermark starts at the last Send on disk, so history is not replayed");
+    assert.equal(mon.status(dir).lastDelivered, e.seq);
+    mon.detachAll();
+  });
+
+  test("a turn that patched state.json after the Send is not nagged about it", async () => {
+    const dir = makeSession();
+    const { mon, wakes } = harness(dir, { rewakeGraceMs: 0, ackPollMs: 20 });
+    mon.attach(dir, { handled: 0 });
+    const e = store.appendSend(dir, [{ type: "answer" }]);
+    mon.offer(dir, e.seq, e.line);
+    await sleep(30);
+    assert.equal(wakes.length, 1);
+    // A long turn: the agent patched (working status, an answer) but has not acked yet.
+    const st = JSON.parse(readFileSync(join(dir, "state.json"), "utf8"));
+    st.agent = { status: "working", since: now() };
+    writeFileSync(join(dir, "state.json"), JSON.stringify(st, null, 2));
+    mon.onIdle();
+    await sleep(60);
+    assert.equal(wakes.length, 1, "no 'never acknowledged' re-wake while the turn is visibly working");
+    mon.detachAll();
+  });
 });
 
 describe("page: storage migrated to /ui", () => {
@@ -461,6 +632,15 @@ describe("page: storage migrated to /ui", () => {
     // Eager start (no extension.json): this host rejected an advertised tool that did
     // not match its declaration, withdrawing the canvas. See scripts/check-contract.mjs.
     assert.ok(!existsSync(join(import.meta.dirname, "..", "extension.json")), "extension.json must not come back without re-proving a dormant start");
+  });
+
+  test("shows a detached listener instead of waiting for an agent that cannot be woken", () => {
+    // A panel whose server survived but whose monitor did not used to sit on
+    // "Sent #N · waiting for the agent" forever. The page asks /link and says so.
+    assert.match(html, /fetch\("\/link"/);
+    assert.match(html, /link\.attached === false/);
+    assert.match(html, /Listener detached/);
+    assert.match(html, /agent not listening/);
   });
 });
 

@@ -26,16 +26,16 @@ import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
 import { CanvasError, createCanvas, joinSession } from "@github/copilot-sdk/extension";
 import { createSessionServer } from "./http-server.mjs";
-import { createMonitorRegistry } from "./monitor.mjs";
+import { attachSession, createMonitorRegistry } from "./monitor.mjs";
 import {
-  listSessions, paths, readHandled, readState, readUi, resolveSession,
+  lastSeq, listSessions, paths, readHandled, readState, readUi, resolveSession,
   stagedSummary, summarize,
 } from "./store.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PAGE = path.join(HERE, "ui", "page.html");
 export const CANVAS_ID = "grill-interview";
-export const VERSION = "0.13.0";
+export const VERSION = "0.14.0";
 
 // server.mjs still owns `patch` (and `new`/`sessions`/`glossary`/`adr`). Locating it
 // next to this extension keeps the merge/validate rules single-sourced: the canvas
@@ -71,6 +71,18 @@ const sendPrompt = async (prompt) => {
 
 let monitor = null; // created after joinSession, in the top-level block below
 
+// One attach path for the tool and for a canvas open, so the two can never differ:
+// a transiently unreadable state.json cannot silently skip the attachment, and any
+// Send stranded by a restart is replayed instead of left on disk.
+function attachTo(session) {
+  return attachSession(monitor, session);
+}
+
+function linkStatus(session) {
+  const m = monitor?.status(session) || null;
+  return m ? { attached: Boolean(m.attached), queued: m.queued, lastDelivered: m.lastDelivered, stranded: m.stranded, recovered: m.recovered } : { attached: false };
+}
+
 async function ensureServer(session) {
   const existing = servers.get(session);
   if (existing) { existing.refs++; return existing; }
@@ -82,6 +94,7 @@ async function ensureServer(session) {
     session,
     pageFile,
     onSend: ({ seq, line }) => { monitor?.offer(session, seq, line); },
+    onLink: () => linkStatus(session),
   });
   let info;
   try {
@@ -207,8 +220,7 @@ const attachTool = {
   handler: async (args) => {
     try {
       const session = resolveSession(args?.session);
-      const handled = readHandled(session); // throws on a corrupt agent.handled
-      monitor.attach(session, { handled });
+      const link = attachTo(session);
       const entry = await ensureServer(session);
       return JSON.stringify({
         ok: true,
@@ -216,7 +228,10 @@ const attachTool = {
         canvas: CANVAS_ID,
         session,
         url: entry.url,
-        handled,
+        handled: link.handled,
+        recovered: link.recovered,
+        stateError: link.stateError,
+        stranded: linkStatus(session).stranded,
         server: locateServer(args?.server),
       });
     } catch (e) {
@@ -284,9 +299,17 @@ const statusTool = {
       let handled = null, stateError = null;
       try { handled = readHandled(only); } catch (e) { stateError = e && e.message ? e.message : String(e); }
       const ui = stagedSummary(only);
-      rows.push({ session: only, attached: false, monitorAlive: false, handled, stateError, staged: ui.ok ? ui.staged : null, url: servers.get(only)?.url || null });
+      let stranded = 0;
+      try { stranded = Math.max(0, lastSeq(paths(only).events) - (Number.isInteger(handled) ? handled : 0)); } catch { /* unreadable log */ }
+      rows.push({ session: only, attached: false, monitorAlive: false, handled, stateError, staged: ui.ok ? ui.staged : null, stranded, url: servers.get(only)?.url || null });
     }
-    return JSON.stringify({ ok: true, version: VERSION, canvas: CANVAS_ID, monitors: rows });
+    // The attachment is the one piece of state nothing in chat can see by itself: a
+    // detached session with Sends past agent.handled is exactly the "I sent #3 and it
+    // never woke you" symptom, so say so instead of leaving it to the raw fields.
+    const warnings = rows
+      .filter((r) => !r.attached && Number(r.stranded) > 0)
+      .map((r) => `${r.session} is not attached and has ${r.stranded} undelivered Send(s): call grill_attach {session} to deliver them.`);
+    return JSON.stringify({ ok: true, version: VERSION, canvas: CANVAS_ID, monitors: rows, warning: warnings.length ? warnings.join(" ") : null });
   },
 };
 
@@ -399,8 +422,11 @@ const canvas = createCanvas({
     instanceSessions.set(ctx.instanceId, session);
     const entry = await ensureServer(session);
     // A panel opening IS an attach: the user can press Send the moment it renders,
-    // and a Send with no listener would sit on disk until someone attached.
-    try { monitor.attach(session, { handled: readHandled(session) }); } catch { /* corrupt handled: serve anyway */ }
+    // and a Send with no listener would sit on disk until someone attached. The
+    // attach also replays anything that was stranded (see attachTo).
+    const link = attachTo(session);
+    if (link.recovered) log(`recovered ${link.recovered} undelivered Send(s) for ${session}`);
+    if (link.stateError) log(`attached with an unreadable state.json (${link.stateError}); delivery starts at the last Send on disk`, { level: "warn" });
     return {
       title: `Grill · ${st.topic || path.basename(session)}`,
       url: `${entry.url}?instance=${encodeURIComponent(ctx.instanceId)}`,
@@ -417,9 +443,14 @@ const canvas = createCanvas({
 });
 
 function pickNewest(project) {
-  if (typeof project !== "string" || !project) throw new Error("pass `session` (or `project` to pick the newest session)");
+  const where = typeof project === "string" && project ? project : "this workspace";
+  if (typeof project !== "string" || !project) {
+    throw new Error("no grill session to open: run `node <skill>/server.mjs new --topic \"…\" --intent \"…\"` first (it prints the session path), then open the canvas with that `session`. Without a project, pass `project` to pick its newest session.");
+  }
   const rows = listSessions(path.resolve(project)).filter((r) => !r.finished);
-  if (rows.length === 0) throw new Error(`no grill session found for ${project}`);
+  if (rows.length === 0) {
+    throw new Error(`no open grill session for ${where}: run \`node <skill>/server.mjs new --topic "…" --intent "…"\` there first (it prints the session path), then open the canvas with that \`session\`.`);
+  }
   return rows[0].session;
 }
 

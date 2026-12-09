@@ -49,11 +49,24 @@ function parseArgs(argv) {
 const print = (obj) => process.stdout.write(JSON.stringify(obj) + "\n");
 const die = (msg, code = 2) => { process.stderr.write(`grill: ${msg}\n`); process.exit(code); };
 // Atomic: a temp file in the same folder, then rename, so a reader never sees half a file.
-function writeJson(file, obj) {
+// A Windows sharing violation (another process holds the target for a moment) is
+// transient and the patch is idempotent, so the swap retries it with a short backoff.
+const TRANSIENT = new Set(["EPERM", "EACCES", "EBUSY", "EMFILE"]);
+function writeJson(file, obj, { attempts = 6, delayMs = 20 } = {}) {
   const text = JSON.stringify(obj, null, 2) + "\n";
-  const tmp = `${file}.${process.pid}.tmp`;
-  try { fs.writeFileSync(tmp, text); fs.renameSync(tmp, file); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
-  return Buffer.byteLength(text);
+  let lastErr = null;
+  for (let i = 0; i < attempts; i++) {
+    const tmp = `${file}.${process.pid}.${i}.tmp`;
+    try { fs.writeFileSync(tmp, text); fs.renameSync(tmp, file); return Buffer.byteLength(text); }
+    catch (e) {
+      lastErr = e;
+      try { fs.rmSync(tmp, { force: true }); } catch { /* nothing to clean */ }
+      if (!TRANSIENT.has(e.code)) throw e;
+      try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delayMs * (i + 1)); }
+      catch { const until = Date.now() + delayMs * (i + 1); while (Date.now() < until) { /* backoff */ } }
+    }
+  }
+  throw lastErr;
 }
 function mustSession(o) {
   if (!o.session || o.session === true) die("--session <dir> is required");
@@ -319,6 +332,7 @@ function cmdAdr(o) {
 //   questions: keyed by id. A known id merges one level (its thread appends). An unknown id
 //     with a title is a new question, appended with defaults; without a title it is an error.
 //   terms: keyed by term; a known term is replaced whole, a new one appended
+//          (an array of entries, or an object keyed by term; null deletes one entry)
 //   any other key: replaced whole
 // Before the merge, the server stamps the times the agent leaves out (see stampTimes).
 class PatchError extends Error {}
@@ -409,12 +423,22 @@ function patchQuestions(current, list) {
   return qs;
 }
 function patchTerms(current, list) {
-  if (!Array.isArray(list)) bad("terms in a patch must be an array of entries, each with a term");
   if (current != null && !Array.isArray(current)) bad("terms in state.json is not an array");
+  // SKILL.md describes terms as keyed by term, which reads as an object; the array
+  // of entries is the canonical form. Both are accepted so a patch written either
+  // way lands, and the merged result is always the array. A null value under a key
+  // deletes that term, like null everywhere else in a patch.
+  let entries = list;
+  if (isObj(list)) {
+    entries = Object.entries(list).map(([term, v]) => (v === null ? { term, __delete: true } : { term, ...(isObj(v) ? v : {}) }));
+  } else if (!Array.isArray(list)) {
+    bad("terms in a patch must be an array of entries, each with a term (or an object keyed by term)");
+  }
   const ts = (current || []).slice();
-  for (const t of list) {
+  for (const t of entries) {
     if (!isObj(t) || typeof t.term !== "string" || !t.term) bad("every term entry in a patch needs a string term");
     const i = ts.findIndex((x) => isObj(x) && x.term === t.term);
+    if (t.__delete) { if (i >= 0) ts.splice(i, 1); continue; }
     if (i >= 0) ts[i] = clean(t); else ts.push(clean(t));
   }
   return ts;

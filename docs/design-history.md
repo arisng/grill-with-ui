@@ -313,3 +313,28 @@ Entries marked **Locked decision** are still in force. Entries marked *Supersede
   printed; `--fast` and `--allow-skip` are the two deliberate ways to accept the gap, and both
   say so in the summary. `--only=<id>` was added at the same time, because checking one commit's
   contract regressions otherwise cost the whole series.
+
+- **Attaching is the recovery point, and staged work is reconciled against the send log**
+  (2026-12-09). One real grill exposed three costs of the canvas monitor: a restart left the
+  chat detached with no error in chat, a Send whose turn ran long was nagged as "never
+  acknowledged", and an applied answer came back as staged because a page reloaded from a
+  stale `ui.json`. All three come from keeping recovery state in the living process only. The
+  attach now replays every Send past `agent.handled` that has no listener, so a reload or a
+  crashed extension delivers the stranded Send as one "recovery" turn; a never-acknowledged
+  re-wake is suppressed when `state.json` changed after delivery, because a long turn is
+  work, not a miss; and reading or writing `ui.json` drops a staged entry whose exact
+  answer an acknowledged Send carried and `state.json` records. **Chosen over acking a Send
+  before the work** (which would lose it outright if the turn died) and over trusting the page
+  to clear itself (the page instance that resurrected the entry was not the one that sent it).
+  Attaching also survives a transiently unreadable `state.json` — a Windows sharing
+  violation during an atomic swap is the only code path that produced the observed
+  `attached: false` with a live URL — and the atomic swap itself retries that violation
+  briefly instead of failing the patch.
+
+- **The page is told when the listener is detached** (2026-12-09). The monitor lives in the
+  extension process and the page talks to the server, so a live server with a dead monitor
+  looked exactly like "waiting for the agent" — the user's Sends queued while the panel said
+  "Sent #N". The server now answers `GET /link` from the monitor's own state, and the page
+  shows a banner naming the recovery (`grill_attach`) plus an "agent not listening" status
+  line. **Chosen over a second attachment implemented by the page**, because the page must not
+  own a listener, and the flag it reads is the same one `grill_status` reports.

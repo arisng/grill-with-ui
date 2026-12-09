@@ -10,6 +10,8 @@
 //   GET  /state.json  state.json, with a last-good fallback for a mid-write file
 //   GET  /events      events.jsonl (ndjson)
 //   GET  /visual      visual.html, 404 when nothing has been drawn yet
+//   GET  /link        the listener's own state (attached, queued, stranded), which the
+//                    page cannot see from state.json: it drives the detached banner
 //   GET  /glossary    the standing GLOSSARY.md markdown
 //   GET  /ui          the page-owned staged answers (ui.json)
 //   PUT  /ui          replace the staged answers
@@ -50,7 +52,7 @@ function pickContextFile(project, st) {
   return fs.existsSync(root) ? root : legacyRoot;
 }
 
-export function createSessionServer({ session, pageFile, onSend }) {
+export function createSessionServer({ session, pageFile, onSend, onLink }) {
   const p = paths(session);
   let lastGoodState = null;
   let selfOrigins = [];
@@ -108,6 +110,13 @@ export function createSessionServer({ session, pageFile, onSend }) {
       if (req.method === "GET" && pathname === "/visual") {
         if (!fs.existsSync(p.visual)) return json(res, 404, { error: "no visual" });
         return send(res, 200, fs.readFileSync(p.visual), MIME_HTML);
+      }
+
+      if (req.method === "GET" && (pathname === "/link" || pathname === "/listener")) {
+        // The page cannot see the monitor (it is a separate object in the same
+        // process), so the listener's own state is served here. The page shows a
+        // detached banner instead of "waiting for the agent" forever.
+        return json(res, 200, { ok: true, ...(typeof onLink === "function" ? onLink() : { attached: false }) });
       }
 
       if (req.method === "GET" && (pathname === "/glossary" || pathname === "/context")) {

@@ -41,9 +41,10 @@ writeState(fixture());
 // its lifetime is the extension process and the host re-opens the panel on a fresh URL.
 // This harness passes the port explicitly so a restart lands where the page is still
 // polling, which is what makes the banner-recovery check test the page and not the URL.
-function startServe(port) {
+function startServe(port, opts = {}) {
   const args = [CANVAS, "--session", session];
   if (port !== undefined) args.push("--port", String(port));
+  if (opts.detached) args.push("--detached");
   const child = spawn(process.execPath, args, { env, stdio: ["ignore", "pipe", "inherit"] });
   let buf = ""; const lines = []; const waiters = [];
   child.stdout.on("data", (d) => { buf += d; let i; while ((i = buf.indexOf("\n")) >= 0) { lines.push(buf.slice(0, i)); buf = buf.slice(i + 1); waiters.splice(0).forEach((w) => w()); } });
@@ -404,6 +405,20 @@ try {
   check("restart lands on the port the page is polling", ready2.url === url, ready2.url);
   await page.waitForFunction(() => !document.getElementById("banner").classList.contains("show"), null, { timeout: 5000 });
   check("banner clears when the server is back", true);
+
+  // A server alive with no listener (the monitor died with an extension reload): the page
+  // must say so and name the recovery, instead of "Sent #N · waiting for the agent" forever.
+  await srv.stop();
+  srv = startServe(port, { detached: true });
+  await srv.nth(1);
+  await page.waitForFunction(() => /Listener detached/.test(document.getElementById("banner").textContent), null, { timeout: 8000 });
+  check("detached listener banner names the recovery", (await page.locator("#banner").textContent()).includes("grill_attach"));
+  check("detached: the status line says the agent is not listening", (await page.locator("#agent-status").textContent()).includes("agent not listening"));
+  await srv.stop();
+  srv = startServe(port);
+  await srv.nth(1);
+  await page.waitForFunction(() => !document.getElementById("banner").classList.contains("show"), null, { timeout: 8000 });
+  check("re-attached: the detached banner clears", !(await page.locator("#banner").textContent()).includes("Listener detached"));
 
   // finished state
   s = fixture(); s.agent = { status: "waiting", since: new Date().toISOString(), handled: 6 };

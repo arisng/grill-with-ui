@@ -85,7 +85,11 @@ extension-versus-canvas distinction that the shared word keeps blurring.
   wake. The page appends nothing else; the agent never writes it.
 - `ui.json` is written **only by the canvas extension's server**, on the page's behalf
   (staged answers, drafts, view mode). The agent reads it through `grill_read_staged` and
-  never writes it.
+  never writes it. Both the read and the write reconcile a staged entry against the send
+  log: an answer an acknowledged Send already carried, and that `state.json` records, is
+  dropped — a page reloaded from a stale `ui.json` (or a PUT that overtook the page's clear)
+  used to show an applied answer as staged again. Only entries that are provably applied are
+  dropped, so a re-staged answer the agent has not recorded survives.
 
 Nobody writes the other's file, so there are no locks. Session state lives outside the repo
 under `GRILL_HOME` (default `~/.grill-with-ui/sessions/<project-key>/<timestamp>/`), keyed
@@ -103,6 +107,19 @@ no `monitor.json` lock. A running server does not wake a finished agent turn; ne
 at an installation gate — cleaning a stale `~/.copilot/extensions/grill-monitor/` first,
 then running `copilot plugin install arisng/grill-with-ui` (which now delivers the canvas
 too, so nothing is copied by hand).
+
+**Attach is the recovery point** (2026-12-09). `monitor.attachSession` is the one attach
+path, used by `grill_attach` and by a canvas `open`; it reads `agent.handled` through
+`readHandledWithRetry` (a Windows sharing violation during an atomic swap must not cost the
+attachment — that was the only code path producing an `attached: false` with a live URL),
+falls back to a watermark at the last Send on disk when the state is genuinely unreadable,
+and replays every Send past the watermark as a "recovery" turn. Do not add a second drain
+elsewhere: a Send is delivered once, by the queue, serialized on `agent.handled`. The
+never-acknowledged re-wake is suppressed when the `state.json` file identity changed after
+delivery (a long turn is work, not a miss), so do not reintroduce a timestamp comparison —
+Windows file times are coarse enough to fire on a write made before the Send.
+`GET /link` reports the monitor's own state to the page (it drives the detached banner), so
+the page never infers attachment from `state.json`.
 
 The page is `com.github.copilot/extensions/grill-with-ui-canvas/ui/page.html` (a copy of
 `skills/grill-with-ui/page.html` was the source; the extension's copy is the shipped one and

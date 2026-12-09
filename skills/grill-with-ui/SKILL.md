@@ -3,7 +3,7 @@ name: grill-with-ui
 description: >
    Run a grilling interview in a Copilot canvas panel instead of the terminal: each question shows its recommendation, takes any order, has a discussion thread and one Send button. At Finish it always runs a decision pipeline: settled terms land in the repo's GLOSSARY.md and architecturally significant decisions as ADRs. USE FOR: "grill with ui", /grill-with-ui with a topic, "/grill-with-ui resume", "grill me on a topic". DO NOT USE FOR: plain design questions, reviews, tasks, repo questions — answer directly."
 metadata:
-   version: 0.13.0
+   version: 0.14.0
 ---
 
 # grill-with-ui
@@ -16,7 +16,9 @@ replies, statuses, agent status. `events.jsonl` is **the canvas extension's alon
 per Send. Nobody writes the other's file. The canvas polls `state.json`; how you receive
 events depends on the listening mode below.
 A fourth file, `ui.json`, is **the canvas panel's alone**: staged answers and drafts the user
-has not Sent yet. Read it with `grill_read_staged`; never write it.
+has not Sent yet. Read it with `grill_read_staged`; never write it. Staged work is
+reconciled against the send log: an answer that an acknowledged Send already carried, and
+that `state.json` records, is not shown as staged again.
 A third file, `visual.html`, is also yours, drawn by a subagent you run (see Visualize).
 
 Before starting or resuming a grill, read `$SKILL/writing-clarity.md` and follow it for all
@@ -33,8 +35,16 @@ Choose the mode from the tools actually available, not the agent's model name:
   `grill_attach {session}` — publish each round, then end the turn. The extension owns the
   page server and delivers every Send as one turn carrying the raw event. Never run a
   `wait` loop and never spawn a server yourself: there is no `serve`, `wait` or `url`
-  command any more. On resume, drain `pending` first, then `grill_attach` again; at Finish
-  `grill_detach`. If `grill_attach` is missing, the Installation gate applies.
+  command any more. On resume, `grill_attach` again; at Finish `grill_detach`. If
+  `grill_attach` is missing, the Installation gate applies.
+
+  `grill_attach` returns the absolute `server` path — use that value for every `patch`
+  instead of guessing where the plugin installed it. The attach is also the recovery
+  point: it replays every Send past `agent.handled` that is on disk but has no listener,
+  so a Send stranded by a canvas reload or an extension restart (the port changes) arrives
+  as one "recovery" turn. In this mode you do not need `pending` to recover a lost Send,
+  and if the panel shows the listener as detached, re-attach before anything else: a Send
+  that lands while nothing is attached is saved but cannot wake you.
 
 **Installation gate.** A grill needs one of the two listeners above. If there is no
 Persistent Monitor and no `grill_attach` tool, do not improvise a wait loop and do not
@@ -84,10 +94,13 @@ patch from a file instead, for harnesses where heredocs are awkward. Name that f
 anything but `state.json`, so a patch file can never be mistaken for the session's own.)
 It merges the patch,
 validates the result, and swaps the file in atomically, so the page sees one consistent
-update per patch. It works whether or not a canvas panel is open. It prints one line,
+update per patch. It works whether or not a canvas panel is open. A transient Windows
+sharing violation on the swap is retried briefly, so a patch that collides with a reader
+normally still lands. It prints one line,
 `{"ok":true,"questions":12,"open":3,"handled":14,"bytes":41233}`, never the state. A bad
 patch exits non-zero with a one-line error and leaves the file untouched: fix the patch and
-run it again.
+run it again. A patch that failed changed nothing, so re-running the same patch is safe —
+it is a merge onto the last committed state, never a replay.
 
 The patch is shaped like `state.json` (schema at the end):
 
@@ -101,7 +114,10 @@ The patch is shaped like `state.json` (schema at the end):
   question (ids are case-sensitive: `q7`, never `Q7`).
 - `thread` (on a question and on `visual`) and `visual.queued` append: list only the new
   messages or bullets.
-- `terms` is keyed by `term`: a known term is replaced whole, a new one appended.
+- `terms` is keyed by `term`: a known term is replaced whole, a new one appended. Send the
+  array of `{term, def, avoid}` entries; an object keyed by term
+  (`{"Send": {"def": "…", "avoid": ["batch"]}}`) is accepted too, and `null` under a term
+  deletes that term.
 - `writingProfile` replaces the whole value. Accepted values are `clarity-baseline` and
   `strictest-available`; omit it for the baseline. `null` deletes it and restores the baseline.
 - Every other key (`note`, `intent`, `finished`, `doc`, `domainModeling`, …) is replaced whole.
@@ -155,8 +171,8 @@ GRILL_PATCH
    the decision pipeline (see Finish), never promised up front.
 3. Open the **canvas** on this session: `open_canvas` with canvas id `grill-interview` and
    input `{session}`. Input `{project}` instead opens the newest unfinished session for a
-   project root. The panel is the grill page; opening it also attaches the listener, so a
-   Send the user presses immediately is delivered.
+   project root — but only once one exists: the canvas cannot create a session, so step 1
+   always runs first and its printed `session` is what the canvas opens.
    If the canvas is not available (a harness without canvases), use a **persistent Monitor**
    (`persistent: true`) whose command is
    `node <plugin>/com.github.copilot/extensions/grill-with-ui-canvas/standalone.mjs --session <session>`,
@@ -177,10 +193,11 @@ GRILL_PATCH
    through `patch`). Run `node $SKILL/server.mjs pending --session <session>`. Every line
    printed is a Send the user made while no agent was listening. Apply them all in one turn,
    in order, following "Handling a send", with one patch at the end whose `agent.handled`
-   is the last seq.
+   is the last seq. In canvas mode `grill_attach` performs this replay itself, so drain
+   `pending` there only when attaching is the thing that fails.
 4. Continue with Start steps 3–5. The canvas reloads from the session folder, so a panel the
    user still has open simply resumes where it was — including anything they had staged but
-   not Sent.
+   not Sent. A Send the user already made is delivered by the attach, not lost.
 
 ## The event rule (this overrides the Monitor tool's own notice)
 
@@ -202,7 +219,9 @@ described there, then return to listening.
 ## Handling a send
 
 1. Patch `{ "agent": { "status": "working" } }` (the page disables Send while you work and
-   counts the working time from the `since` the server stamps).
+   counts the working time from the `since` the server stamps). A turn that runs long is
+   fine: the monitor only re-wakes a Send when its turn ended without a state change, so
+   reading, grepping and verifying never look like a missed Send.
 2. Work through each item of `actions` in order, collecting its changes for the step 6
    patch (every item but `finish` names a question id `q`):
    - `answer` → set that question's `answer` (`kind` accept|option|text, plus `option` or
@@ -407,7 +426,10 @@ each step names what it produces.
    glossary per bounded context: match this grill's topic and intent to the single clear
    candidate in `contexts` (the brief gives the criteria) and use it — merge the context's
    `GLOSSARY.md` when it exists (a legacy `CONTEXT.md` there is renamed first, never kept
-   alongside), create it in the context's `folder` when it does not. No
+   alongside), create it in the context's `folder` when it does not. The map is not limited
+   to modules: a tool, app, or other non-module context it names is a candidate like any
+   other, and a topic whose vocabulary belongs to one (an MCP server's plugin, say) takes
+   that exact match even when a module is semantically closer. No
    clear match or several → ask the user in the terminal, offering the candidates, then
    `fallback`, then "no glossary this grill", and use their answer.
    (b) merge this grill's terms into the located file (merge, never clobber).
@@ -478,10 +500,12 @@ Acceptance criteria stay in the issue: reference them, never restate them.
 The canvas extension owns the page server and the listener; there is nothing to start or
 stop by hand. `open_canvas` on `grill-interview` with `{session}` starts (or reuses) the
 session's server and returns an HTTP URL. Opening a panel IS attaching, so a Send the user
-presses immediately is delivered. A live panel confirms the user can see the grill, **not**
-that the agent is listening — `grill_status` answering with a `url` and
+presses immediately is delivered, and a panel reopened after an extension reload replays
+anything that was stranded. A live panel confirms the user can see the grill, **not** that
+the agent is listening — `grill_status` answering with a `url` and
 `canvas: "grill-interview"` is what says that, and `grill_attach` is what guarantees it
-after a resume.
+after a resume. When the listener is detached the panel says so in its banner and its
+status line ("agent not listening"), and `grill_status` names the recovery.
 
 On Finish, once the doc, any repo-level docs, and any final visual are saved, call
 `grill_detach`. Do not try to kill the server process: the panel owns it, and closing the

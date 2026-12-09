@@ -48,6 +48,10 @@ const handler = createSessionServer({
   session,
   pageFile: PAGE,
   onSend: ({ line }) => process.stdout.write(line + "\n"),
+  // This harness IS the listener (the host relays its stdout to the agent), so the page
+  // must not warn that nobody is attached. The extension supplies the real monitor state.
+  // `--detached` fakes the other case for the page test: a server alive with no monitor.
+  onLink: () => ({ attached: o.detached !== true, standalone: true }),
 });
 
 const port = o.port !== undefined && o.port !== true ? Number(o.port) : 0;

@@ -12,7 +12,7 @@
       "name": "grill-with-ui",
       "source": "./",
       "description": "Grilling design interview as a Copilot canvas: staged answers, discussion threads, and a Finish-time decision pipeline (GLOSSARY.md glossary + ADRs) with a spec readiness verdict. One `copilot plugin install arisng/grill-with-ui` delivers both the skill and the grill-interview canvas that wakes the agent once per Send instead of polling.",
-      "version": "0.13.0",
+      "version": "0.14.0",
       "author": {
         "name": "Aris Nguyen"
       },
